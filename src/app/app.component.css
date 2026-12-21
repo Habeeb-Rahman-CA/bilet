@@ -194,6 +194,16 @@ body.maximized .titlebar {
   height: 18px;
 }
 
+.pin-btn svg {
+  width: 16px;
+  height: 16px;
+  transition: transform 0.2s ease;
+}
+
+.pin-btn.active svg {
+  transform: rotate(-35deg);
+}
+
 .startup-toggle.enabled {
   opacity: 1;
   color: var(--accent-color);
@@ -1480,8 +1490,44 @@ button.primary:hover {
   gap: 12px;
 }
 
-.doc-item:hover {
+.doc-item:hover,
+.doc-item.focused {
   background: var(--hover-color);
+  outline: 1px solid var(--border-color);
+}
+
+.doc-item-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.doc-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-color);
+  opacity: 0.35;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.doc-item:hover .doc-delete-btn,
+.doc-item.focused .doc-delete-btn {
+  opacity: 0.7;
+}
+
+.doc-delete-btn:hover {
+  opacity: 1 !important;
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #ef4444;
 }
 
 .doc-item-left {
@@ -1983,11 +2029,73 @@ button.primary:hover {
 .status-bar {
   display: flex;
   align-items: center;
-  justify-content: end;
+  justify-content: space-between;
   gap: 8px;
   padding: 4px 20px;
   flex-shrink: 0;
   user-select: none;
+}
+
+.status-bar-left,
+.status-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vim-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--hover-color);
+  color: var(--text-color);
+  font-family: var(--main-font, monospace);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  cursor: pointer;
+  opacity: 0.85;
+  transition: all 0.15s ease;
+}
+
+.vim-mode-pill:hover {
+  opacity: 1;
+  border-color: var(--text-color);
+}
+
+.vim-mode-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--text-color);
+  opacity: 0.7;
+}
+
+.vim-mode-pill.insert {
+  background: var(--text-color);
+  color: var(--bg-color);
+  border-color: var(--text-color);
+  opacity: 0.92;
+}
+
+.vim-mode-pill.insert .vim-mode-dot {
+  background: var(--bg-color);
+  opacity: 1;
+}
+
+.vim-mode-pill.visual {
+  border-style: dashed;
+  border-color: var(--text-color);
+  opacity: 1;
+}
+
+.vim-mode-pill.replace {
+  border-style: dotted;
+  border-color: var(--text-color);
+  opacity: 1;
 }
 
 .status-stat {
@@ -3323,4 +3431,368 @@ button.primary:hover {
 .settings-color-picker::-webkit-color-swatch {
   border: none;
   border-radius: 50%;
+}
+
+/* ===== Vim Configuration Modal ===== */
+.vim-modal-content {
+  width: 460px;
+  max-width: 92vw;
+  max-height: 78vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.vim-config-body,
+.vim-ref-body {
+  padding: 16px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.vim-segment-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--hover-color);
+  border: 1px solid var(--border-color);
+}
+
+.vim-segment-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-color);
+  opacity: 0.6;
+  font-family: var(--main-font, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.vim-segment-btn:hover {
+  opacity: 0.9;
+}
+
+.vim-segment-btn.active {
+  background: var(--text-color);
+  color: var(--bg-color);
+  opacity: 1;
+}
+
+/* ===== Modal Filter Bar ===== */
+.modal-filter-bar {
+  margin: 12px 16px 4px;
+}
+
+/* ===== Monochromatic In-App Toast ===== */
+.studio-toast {
+  position: fixed;
+  bottom: 34px;
+  right: 18px;
+  z-index: 3000;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 7px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  border: 1px solid var(--border-color);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  font-family: var(--main-font, monospace);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  animation: toastSlideIn 0.18s ease-out;
+}
+
+.studio-toast-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-color);
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+
+.studio-toast.success .studio-toast-dot {
+  background: #22c55e;
+  opacity: 1;
+}
+
+.studio-toast.error {
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.studio-toast.error .studio-toast-dot {
+  background: #ef4444;
+  opacity: 1;
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ===== Granular Theme Overrides (from config.json) ===== */
+.titlebar {
+  height: var(--titlebar-height, 42px);
+  background: var(--titlebar-bg);
+  color: var(--titlebar-text, var(--text-color));
+  border-bottom: 1px solid var(--titlebar-border, transparent);
+}
+
+.titlebar .title-text,
+.titlebar .help-btn {
+  color: var(--titlebar-text, var(--text-color));
+}
+
+.tab-bar {
+  background: var(--tabbar-bg, var(--bg-color));
+  border-bottom-color: var(--tab-border, var(--border-color));
+}
+
+.tab {
+  background: var(--tab-bg, transparent);
+  color: var(--tab-text, var(--text-color));
+}
+
+.tab.active {
+  background: var(--tab-active-bg, var(--hover-color));
+  color: var(--tab-active-text, var(--text-color));
+}
+
+.dirty-indicator {
+  background: var(--dirty-indicator, var(--text-color));
+}
+
+.status-bar {
+  min-height: var(--statusbar-height, 26px);
+  background: var(--statusbar-bg, var(--bg-color));
+  color: var(--statusbar-text, var(--text-color));
+  border-top: 1px solid var(--statusbar-border, transparent);
+}
+
+.status-bar .status-stat,
+.status-bar .status-action {
+  color: var(--statusbar-text, var(--text-color));
+}
+
+.help-overlay,
+.diff-overlay {
+  background: var(--modal-backdrop, rgba(0, 0, 0, 0.45));
+}
+
+.help-content,
+.diff-content {
+  background: var(--modal-bg, var(--bg-color));
+  color: var(--modal-text, var(--text-color));
+  border-color: var(--modal-border, var(--border-color));
+  border-radius: var(--modal-radius, 12px);
+}
+
+.settings-drawer,
+.version-drawer {
+  background: var(--drawer-bg, var(--modal-bg, var(--bg-color)));
+  color: var(--modal-text, var(--text-color));
+  border-left-color: var(--modal-border, var(--border-color));
+}
+
+.shortcut-search-input,
+.fr-input,
+.version-label-input {
+  background: var(--input-bg, var(--hover-color));
+  border-color: var(--input-border, var(--border-color));
+}
+
+.studio-btn.primary,
+.studio-btn.primary-xs {
+  background: var(--btn-primary-bg, var(--text-color));
+  color: var(--btn-primary-text, var(--bg-color));
+}
+
+.studio-btn.secondary,
+.studio-btn.secondary-sm,
+.studio-btn.secondary-xs {
+  background: var(--btn-secondary-bg, var(--hover-color));
+  color: var(--btn-secondary-text, var(--text-color));
+}
+
+.studio-btn.danger,
+.studio-btn.danger-sm,
+.studio-btn.danger-xs {
+  background: var(--danger-color, #ef4444);
+}
+
+.studio-toast.success .studio-toast-dot {
+  background: var(--success-color, #22c55e);
+}
+
+.studio-toast.error .studio-toast-dot {
+  background: var(--danger-color, #ef4444);
+}
+
+/* ===== In-App JSON Config Editor Modal ===== */
+.config-modal-content {
+  width: 780px;
+  max-width: 92vw;
+  height: 82vh;
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.config-path-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 18px;
+  border-bottom: 1px solid var(--modal-border, var(--border-color));
+  background: var(--hover-color);
+  font-size: 11px;
+  color: var(--text-color);
+}
+
+.config-path-text {
+  opacity: 0.65;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--main-font, monospace);
+}
+
+.config-path-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.config-mini-btn {
+  background: transparent;
+  border: 1px solid var(--border-color);
+  color: var(--text-color);
+  font-family: var(--main-font, monospace);
+  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: all 0.15s ease;
+}
+
+.config-mini-btn:hover {
+  opacity: 1;
+  background: var(--bg-color);
+  border-color: var(--text-color);
+}
+
+.config-error-banner {
+  padding: 7px 18px;
+  font-size: 11px;
+  font-family: var(--main-font, monospace);
+  color: var(--danger-color, #ef4444);
+  background: rgba(239, 68, 68, 0.08);
+  border-bottom: 1px solid rgba(239, 68, 68, 0.28);
+  word-break: break-word;
+}
+
+.config-editor-host {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.config-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--modal-border, var(--border-color));
+}
+
+.config-footer-left,
+.config-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.config-status-hint {
+  font-size: 11px;
+  opacity: 0.55;
+}
+
+/* ===== Command Palette & Plugin Status Items ===== */
+.palette-modal-content {
+  width: 540px;
+  max-width: 92vw;
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.palette-search-bar {
+  margin: 12px 14px 6px;
+}
+
+.palette-list {
+  padding: 4px 10px 12px;
+}
+
+.palette-item-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.palette-cat {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  opacity: 0.45;
+  flex-shrink: 0;
+  min-width: 72px;
+}
+
+.settings-inline-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plugin-status-item {
+  background: transparent;
+  border: 1px solid var(--border-color);
+  color: var(--statusbar-text, var(--text-color));
+  font-family: var(--main-font, monospace);
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0.78;
+}
+
+.plugin-status-item:hover {
+  opacity: 1;
+  background: var(--hover-color);
 }

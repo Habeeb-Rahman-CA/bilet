@@ -36,3 +36,10 @@ export interface BinItem {
   content: string;
   timestamp: string;
 }
+
+export interface VimConfig {
+  enabled: boolean;
+  relativeLineNumbers: boolean;
+  escapeKey: 'esc' | 'jk' | 'jj';
+  startInInsertMode: boolean;
+}

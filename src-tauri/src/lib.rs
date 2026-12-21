@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod integrations;
+
 use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Key, Nonce,
@@ -12,11 +14,14 @@ use rand::RngCore;
 use rand_core::OsRng;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 use zeroize::Zeroize;
@@ -90,8 +95,170 @@ impl std::ops::DerefMut for ZeroizingKey {
 // Internal structure to handle DB + Key
 struct DbState(Mutex<Option<(Connection, ZeroizingKey)>>);
 
+#[derive(Serialize, Deserialize, Clone)]
+struct StartupPayload {
+    title: String,
+    content: String,
+    file_path: Option<String>,
+}
+
 struct AppState {
     minimize_to_tray: Mutex<bool>,
+    tray_available: AtomicBool,
+    last_config_hash: AtomicU64,
+    startup_payload: Mutex<Option<StartupPayload>>,
+}
+
+fn hash_str(s: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn validate_and_write_config_file(config_path: &std::path::Path, content: &str) -> Result<(), String> {
+    serde_json::from_str::<serde_json::Value>(content)
+        .map_err(|e| format!("Invalid JSON: {}", e))?;
+
+    if let Some(parent) = config_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    let tmp_path = config_path.with_extension("json.tmp");
+    fs::write(&tmp_path, content).map_err(|e| format!("Failed to write temp config: {}", e))?;
+    fs::rename(&tmp_path, config_path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("Failed to save config.json: {}", e)
+    })?;
+    Ok(())
+}
+
+#[tauri::command]
+fn read_config(app_handle: tauri::AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let config_path = get_app_dir(&app_handle)?.join("config.json");
+    if !config_path.exists() {
+        return Ok(None);
+    }
+    let content = fs::read_to_string(&config_path).map_err(|e| e.to_string())?;
+    state.last_config_hash.store(hash_str(&content), Ordering::Relaxed);
+    Ok(Some(content))
+}
+
+#[tauri::command]
+fn write_config(
+    content: String,
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let config_path = get_app_dir(&app_handle)?.join("config.json");
+    validate_and_write_config_file(&config_path, &content)?;
+    state.last_config_hash.store(hash_str(&content), Ordering::Relaxed);
+    Ok("Config saved".to_string())
+}
+
+#[tauri::command]
+fn get_config_path(app_handle: tauri::AppHandle) -> Result<String, String> {
+    let config_path = get_app_dir(&app_handle)?.join("config.json");
+    Ok(config_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn list_external_themes(app_handle: tauri::AppHandle) -> Result<Vec<String>, String> {
+    let themes_dir = get_app_dir(&app_handle)?.join("themes");
+    if !themes_dir.exists() {
+        return Ok(vec![]);
+    }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(themes_dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("json") {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                names.push(stem.to_string());
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+#[tauri::command]
+fn read_external_theme(name: String, app_handle: tauri::AppHandle) -> Result<String, String> {
+    let safe = sanitize_font_name(&name)?;
+    let themes_dir = get_app_dir(&app_handle)?.join("themes");
+    let path = themes_dir.join(format!("{}.json", safe));
+    verify_safe_font_path(&path, &themes_dir)?;
+    fs::read_to_string(&path).map_err(|e| format!("Failed to read theme '{}': {}", safe, e))
+}
+
+#[tauri::command]
+fn read_external_file(path: String) -> Result<String, String> {
+    let expanded = integrations::expand_tilde(&path);
+    fs::read_to_string(&expanded).map_err(|e| format!("Failed to read file: {}", e))
+}
+
+#[tauri::command]
+fn read_user_css(app_handle: tauri::AppHandle) -> Result<Option<String>, String> {
+    let css_path = get_app_dir(&app_handle)?.join("user.css");
+    if !css_path.exists() {
+        return Ok(None);
+    }
+    let css = fs::read_to_string(&css_path).map_err(|e| e.to_string())?;
+    Ok(Some(css))
+}
+
+#[tauri::command]
+fn list_system_fonts() -> Result<Vec<String>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(output) = std::process::Command::new("fc-list")
+            .args([":spacing=mono", "family"])
+            .output()
+        {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let mut set = std::collections::BTreeSet::new();
+                for line in text.lines() {
+                    if let Some(first) = line.split(',').next() {
+                        let trimmed = first.trim();
+                        if !trimmed.is_empty() {
+                            set.insert(trimmed.to_string());
+                        }
+                    }
+                }
+                return Ok(set.into_iter().collect());
+            }
+        }
+    }
+    Ok(vec![])
+}
+
+#[tauri::command]
+fn take_startup_payload(state: State<'_, AppState>) -> Option<StartupPayload> {
+    state
+        .startup_payload
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take())
+}
+
+#[tauri::command]
+fn mirror_pad_to_folder(
+    folder_path: String,
+    id: i64,
+    title: String,
+    content: String,
+    extension: Option<String>,
+) -> Result<(), String> {
+    let dir = integrations::expand_tilde(&folder_path);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let base = sanitize_export_filename(&title, id);
+    let ext = extension
+        .as_deref()
+        .map(|s| s.trim_start_matches('.'))
+        .filter(|s| matches!(*s, "md" | "txt"))
+        .unwrap_or("md");
+    let filename = base.trim_end_matches(".txt").to_string() + "." + ext;
+    fs::write(dir.join(filename), content).map_err(|e| e.to_string())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -99,6 +266,73 @@ enum AuthStatus {
     SetupRequired,
     Locked,
     Unlocked,
+}
+
+fn lock_db<'a>(
+    state: &'a DbState,
+) -> Result<std::sync::MutexGuard<'a, Option<(Connection, ZeroizingKey)>>, String> {
+    state
+        .0
+        .lock()
+        .map_err(|_| "Database lock poisoned".to_string())
+}
+
+fn get_app_dir(app_handle: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    app_handle.path().app_data_dir().map_err(|e| e.to_string())
+}
+
+fn try_decrypt_str(cipher: &Aes256Gcm, nonce_bytes: &[u8], ciphertext: &[u8]) -> Option<String> {
+    if nonce_bytes.len() != 12 {
+        return None;
+    }
+    let nonce = Nonce::from_slice(nonce_bytes);
+    let plaintext = cipher.decrypt(nonce, ciphertext).ok()?;
+    String::from_utf8(plaintext).ok()
+}
+
+fn encrypt_str(cipher: &Aes256Gcm, plaintext: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let mut nonce_bytes = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_bytes())
+        .map_err(|e| format!("Encryption failed: {}", e))?;
+    Ok((nonce_bytes.to_vec(), ciphertext))
+}
+
+fn map_pad_row(cipher: &Aes256Gcm, row: &rusqlite::Row<'_>) -> rusqlite::Result<Pad> {
+    let id: i64 = row.get(0)?;
+    let title_nonce_bytes: Vec<u8> = row.get(1)?;
+    let title_ciphertext: Vec<u8> = row.get(2)?;
+    let content_nonce_bytes: Vec<u8> = row.get(3)?;
+    let content_ciphertext: Vec<u8> = row.get(4)?;
+    let created_at: String = row.get(5).unwrap_or_default();
+    let updated_at: String = row.get(6).unwrap_or_default();
+    let is_deleted: bool = row.get(7).unwrap_or(false);
+    let is_open: bool = row.get(8).unwrap_or(false);
+    let is_active: bool = row.get(9).unwrap_or(false);
+    let tab_index: i32 = row.get(10).unwrap_or(0);
+    let file_path: Option<String> = row.get(11).unwrap_or(None);
+
+    let (title, content) = decrypt_pad_fields(
+        cipher,
+        &title_nonce_bytes,
+        &title_ciphertext,
+        &content_nonce_bytes,
+        &content_ciphertext,
+    );
+
+    Ok(Pad {
+        id,
+        title,
+        content,
+        created_at,
+        updated_at,
+        is_deleted,
+        is_open,
+        is_active,
+        tab_index,
+        file_path,
+    })
 }
 
 fn cleanup_legacy_persistent_file(app_dir: &std::path::Path) {
@@ -223,6 +457,9 @@ fn open_and_init_db(
 ) -> Result<(), String> {
     let db_path = app_dir.join("notes_encrypted.db");
     let conn = Connection::open(&db_path).map_err(|e| e.to_string())?;
+
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
+        .map_err(|e| format!("Failed to configure SQLite pragmas: {}", e))?;
 
     #[cfg(unix)]
     {
@@ -393,7 +630,7 @@ fn open_and_init_db(
         }
     }
 
-    let mut db_lock = state.0.lock().unwrap();
+    let mut db_lock = lock_db(state)?;
     *db_lock = Some((conn, key));
 
     Ok(())
@@ -404,34 +641,42 @@ async fn check_auth_status(
     app_handle: tauri::AppHandle,
     state: State<'_, DbState>,
 ) -> Result<AuthStatus, String> {
-    let app_dir = match app_handle.path().app_data_dir() {
-        Ok(d) => d,
-        Err(e) => return Err(e.to_string()),
-    };
-    let _ = fs::create_dir_all(&app_dir);
+    let app_dir = get_app_dir(&app_handle)?;
+    fs::create_dir_all(&app_dir).map_err(|e| e.to_string())?;
     cleanup_legacy_persistent_file(&app_dir);
 
     // Check if already unlocked in state
     {
-        let db_lock = state.0.lock().unwrap();
+        let db_lock = lock_db(&state)?;
         if db_lock.is_some() {
             return Ok(AuthStatus::Unlocked);
         }
     }
 
-    // Auto-open database using persistent key or freshly generated machine-bound key
+    // Auto-open database transparently using persistent key, or generate one on first run.
+    // Never overwrite an existing persistent key if an encrypted database already exists.
+    let enc_path = app_dir.join("vault_persistent.enc");
+    let db_path = app_dir.join("notes_encrypted.db");
+
     let key = match load_persistent_key(&app_dir) {
         Ok(k) => k,
-        Err(_) => {
+        Err(load_err) => {
+            if enc_path.exists() && db_path.exists() {
+                return Err(format!(
+                    "Unable to unlock existing local storage without risking data loss: {}",
+                    load_err
+                ));
+            }
             let mut raw_key = [0u8; 32];
             OsRng.fill_bytes(&mut raw_key);
             let z_key = ZeroizingKey(raw_key);
-            let _ = save_persistent_key(&app_dir, &z_key);
+            raw_key.zeroize();
+            save_persistent_key(&app_dir, &z_key)?;
             z_key
         }
     };
 
-    let _ = open_and_init_db(key, &state, &app_dir);
+    open_and_init_db(key, &state, &app_dir)?;
     Ok(AuthStatus::Unlocked)
 }
 
@@ -570,7 +815,7 @@ async fn unlock_db_internal(
     app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
     let mut password = password;
-    let app_dir = app_handle.path().app_data_dir().unwrap();
+    let app_dir = get_app_dir(&app_handle)?;
     fs::create_dir_all(&app_dir).map_err(|e| e.to_string())?;
     cleanup_legacy_persistent_file(&app_dir);
 
@@ -637,7 +882,7 @@ async fn unlock_db(
 
 #[tauri::command]
 fn get_notes(state: State<'_, DbState>) -> Result<Vec<Note>, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
@@ -684,7 +929,7 @@ fn get_notes(state: State<'_, DbState>) -> Result<Vec<Note>, String> {
 
 #[tauri::command]
 fn get_bin_notes(state: State<'_, DbState>) -> Result<Vec<Note>, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
@@ -728,7 +973,7 @@ fn get_bin_notes(state: State<'_, DbState>) -> Result<Vec<Note>, String> {
 
 #[tauri::command]
 fn add_note(content: String, state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
@@ -751,7 +996,7 @@ fn add_note(content: String, state: State<'_, DbState>) -> Result<String, String
 
 #[tauri::command]
 fn update_note(id: i64, content: String, state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
@@ -774,7 +1019,7 @@ fn update_note(id: i64, content: String, state: State<'_, DbState>) -> Result<St
 
 #[tauri::command]
 fn delete_note(id: i64, state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     conn.execute(
@@ -787,7 +1032,7 @@ fn delete_note(id: i64, state: State<'_, DbState>) -> Result<String, String> {
 
 #[tauri::command]
 fn restore_note(id: i64, state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     conn.execute(
@@ -800,7 +1045,7 @@ fn restore_note(id: i64, state: State<'_, DbState>) -> Result<String, String> {
 
 #[tauri::command]
 fn permanent_delete_note(id: i64, state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     conn.execute("DELETE FROM secure_notes WHERE id = ?1", params![id])
@@ -810,7 +1055,7 @@ fn permanent_delete_note(id: i64, state: State<'_, DbState>) -> Result<String, S
 
 #[tauri::command]
 fn clear_bin(state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     conn.execute("DELETE FROM secure_pads WHERE is_deleted = 1", [])
@@ -821,7 +1066,7 @@ fn clear_bin(state: State<'_, DbState>) -> Result<String, String> {
 
 #[tauri::command]
 fn toggle_pin(id: i64, state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     conn.execute(
@@ -837,7 +1082,7 @@ fn toggle_pin(id: i64, state: State<'_, DbState>) -> Result<String, String> {
 
 #[tauri::command]
 fn get_pads(state: State<'_, DbState>) -> Result<Vec<Pad>, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
 
@@ -846,41 +1091,7 @@ fn get_pads(state: State<'_, DbState>) -> Result<Vec<Pad>, String> {
         .map_err(|e| e.to_string())?;
 
     let pad_iter = stmt
-        .query_map(params![], |row| {
-            let id: i64 = row.get(0)?;
-            let title_nonce_bytes: Vec<u8> = row.get(1)?;
-            let title_ciphertext: Vec<u8> = row.get(2)?;
-            let content_nonce_bytes: Vec<u8> = row.get(3)?;
-            let content_ciphertext: Vec<u8> = row.get(4)?;
-            let created_at: String = row.get(5).unwrap_or_default();
-            let updated_at: String = row.get(6).unwrap_or_default();
-            let is_deleted: bool = row.get(7).unwrap_or(false);
-            let is_open: bool = row.get(8).unwrap_or(false);
-            let is_active: bool = row.get(9).unwrap_or(false);
-            let tab_index: i32 = row.get(10).unwrap_or(0);
-            let file_path: Option<String> = row.get(11).unwrap_or(None);
-
-            let (title, content) = decrypt_pad_fields(
-                &cipher,
-                &title_nonce_bytes,
-                &title_ciphertext,
-                &content_nonce_bytes,
-                &content_ciphertext,
-            );
-
-            Ok(Pad {
-                id,
-                title,
-                content,
-                created_at,
-                updated_at,
-                is_deleted,
-                is_open,
-                is_active,
-                tab_index,
-                file_path,
-            })
-        })
+        .query_map(params![], |row| map_pad_row(&cipher, row))
         .map_err(|e| e.to_string())?;
 
     let mut pads = Vec::new();
@@ -905,18 +1116,9 @@ fn decrypt_pad_fields(
         "This note could not be decrypted with the current vault key. It may be left over from a \
          prior password or an interrupted re-encryption. You can delete it from the tab bar.";
 
-    let try_decrypt = |nonce_bytes: &[u8], ciphertext: &[u8]| -> Option<String> {
-        if nonce_bytes.len() != 12 {
-            return None;
-        }
-        let nonce = Nonce::from_slice(nonce_bytes);
-        let plaintext = cipher.decrypt(nonce, ciphertext).ok()?;
-        String::from_utf8(plaintext).ok()
-    };
-
     match (
-        try_decrypt(title_nonce_bytes, title_ciphertext),
-        try_decrypt(content_nonce_bytes, content_ciphertext),
+        try_decrypt_str(cipher, title_nonce_bytes, title_ciphertext),
+        try_decrypt_str(cipher, content_nonce_bytes, content_ciphertext),
     ) {
         (Some(t), Some(c)) => (t, c),
         (Some(t), None) => (t, PLACEHOLDER_CONTENT.to_string()),
@@ -930,28 +1132,19 @@ fn decrypt_pad_fields(
 
 #[tauri::command]
 fn add_pad(title: String, content: String, state: State<'_, DbState>) -> Result<i64, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
 
-    let mut tn = [0u8; 12];
-    OsRng.fill_bytes(&mut tn);
-    let title_ct = cipher
-        .encrypt(Nonce::from_slice(&tn), title.as_bytes())
-        .map_err(|e| format!("Encryption failed: {}", e))?;
-
-    let mut cn = [0u8; 12];
-    OsRng.fill_bytes(&mut cn);
-    let content_ct = cipher
-        .encrypt(Nonce::from_slice(&cn), content.as_bytes())
-        .map_err(|e| format!("Encryption failed: {}", e))?;
+    let (tn, title_ct) = encrypt_str(&cipher, &title)?;
+    let (cn, content_ct) = encrypt_str(&cipher, &content)?;
 
     // Unset other active pads
     let _ = conn.execute("UPDATE secure_pads SET is_active = 0", []);
 
     conn.execute(
         "INSERT INTO secure_pads (title_nonce, title_ciphertext, content_nonce, content_ciphertext, created_at, updated_at, is_open, is_active, tab_index) VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1, 1, (SELECT COALESCE(MAX(tab_index), 0) + 1 FROM secure_pads))",
-        params![tn.to_vec(), title_ct, cn.to_vec(), content_ct],
+        params![tn, title_ct, cn, content_ct],
     ).map_err(|e| e.to_string())?;
 
     let id = conn.last_insert_rowid();
@@ -965,25 +1158,16 @@ fn update_pad(
     content: String,
     state: State<'_, DbState>,
 ) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
 
-    let mut tn = [0u8; 12];
-    OsRng.fill_bytes(&mut tn);
-    let title_ct = cipher
-        .encrypt(Nonce::from_slice(&tn), title.as_bytes())
-        .map_err(|e| format!("Encryption failed: {}", e))?;
-
-    let mut cn = [0u8; 12];
-    OsRng.fill_bytes(&mut cn);
-    let content_ct = cipher
-        .encrypt(Nonce::from_slice(&cn), content.as_bytes())
-        .map_err(|e| format!("Encryption failed: {}", e))?;
+    let (tn, title_ct) = encrypt_str(&cipher, &title)?;
+    let (cn, content_ct) = encrypt_str(&cipher, &content)?;
 
     conn.execute(
         "UPDATE secure_pads SET title_nonce = ?1, title_ciphertext = ?2, content_nonce = ?3, content_ciphertext = ?4, updated_at = CURRENT_TIMESTAMP WHERE id = ?5",
-        params![tn.to_vec(), title_ct, cn.to_vec(), content_ct, id],
+        params![tn, title_ct, cn, content_ct, id],
     ).map_err(|e| e.to_string())?;
 
     Ok("Updated".to_string())
@@ -991,7 +1175,7 @@ fn update_pad(
 
 #[tauri::command]
 fn delete_pad(id: i64, state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     conn.execute(
@@ -1004,7 +1188,7 @@ fn delete_pad(id: i64, state: State<'_, DbState>) -> Result<String, String> {
 
 #[tauri::command]
 fn get_bin_pads(state: State<'_, DbState>) -> Result<Vec<Pad>, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
 
@@ -1013,41 +1197,7 @@ fn get_bin_pads(state: State<'_, DbState>) -> Result<Vec<Pad>, String> {
         .map_err(|e| e.to_string())?;
 
     let pad_iter = stmt
-        .query_map(params![], |row| {
-            let id: i64 = row.get(0)?;
-            let title_nonce_bytes: Vec<u8> = row.get(1)?;
-            let title_ciphertext: Vec<u8> = row.get(2)?;
-            let content_nonce_bytes: Vec<u8> = row.get(3)?;
-            let content_ciphertext: Vec<u8> = row.get(4)?;
-            let created_at: String = row.get(5).unwrap_or_default();
-            let updated_at: String = row.get(6).unwrap_or_default();
-            let is_deleted: bool = row.get(7).unwrap_or(false);
-            let is_open: bool = row.get(8).unwrap_or(false);
-            let is_active: bool = row.get(9).unwrap_or(false);
-            let tab_index: i32 = row.get(10).unwrap_or(0);
-            let file_path: Option<String> = row.get(11).unwrap_or(None);
-
-            let (title, content) = decrypt_pad_fields(
-                &cipher,
-                &title_nonce_bytes,
-                &title_ciphertext,
-                &content_nonce_bytes,
-                &content_ciphertext,
-            );
-
-            Ok(Pad {
-                id,
-                title,
-                content,
-                created_at,
-                updated_at,
-                is_deleted,
-                is_open,
-                is_active,
-                tab_index,
-                file_path,
-            })
-        })
+        .query_map(params![], |row| map_pad_row(&cipher, row))
         .map_err(|e| e.to_string())?;
 
     let mut pads = Vec::new();
@@ -1059,7 +1209,7 @@ fn get_bin_pads(state: State<'_, DbState>) -> Result<Vec<Pad>, String> {
 
 #[tauri::command]
 fn restore_pad(id: i64, state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     conn.execute(
@@ -1072,7 +1222,7 @@ fn restore_pad(id: i64, state: State<'_, DbState>) -> Result<String, String> {
 
 #[tauri::command]
 fn permanent_delete_pad(id: i64, state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     conn.execute("DELETE FROM secure_pads WHERE id = ?1", params![id])
@@ -1082,7 +1232,7 @@ fn permanent_delete_pad(id: i64, state: State<'_, DbState>) -> Result<String, St
 
 #[tauri::command]
 fn clear_pad_bin(state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     conn.execute("DELETE FROM secure_pads WHERE is_deleted = 1", [])
@@ -1102,8 +1252,9 @@ fn toggle_maximize(window: tauri::Window) -> Result<(), String> {
 
 #[tauri::command]
 fn set_minimize_to_tray(state: State<'_, AppState>, value: bool) {
-    let mut minimize = state.minimize_to_tray.lock().unwrap();
-    *minimize = value;
+    if let Ok(mut minimize) = state.minimize_to_tray.lock() {
+        *minimize = value;
+    }
 }
 
 #[tauri::command]
@@ -1119,7 +1270,7 @@ fn lock_vault(_state: State<'_, DbState>, _app_handle: tauri::AppHandle) -> Resu
 
 #[tauri::command]
 fn clear_persistent_session(app_handle: tauri::AppHandle) -> Result<String, String> {
-    let app_dir = app_handle.path().app_data_dir().unwrap();
+    let app_dir = get_app_dir(&app_handle)?;
     cleanup_legacy_persistent_file(&app_dir);
 
     let persistent_enc_path = app_dir.join("vault_persistent.enc");
@@ -1147,7 +1298,7 @@ fn backup_vault(
         fs::remove_file(dest_file_path).map_err(|e| format!("Failed to overwrite existing backup file: {}", e))?;
     }
 
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     if let Some((conn, _)) = db_lock.as_ref() {
         conn.execute("VACUUM INTO ?1", params![dest_path])
             .map_err(|e| format!("Backup failed via active connection: {}", e))?;
@@ -1163,7 +1314,7 @@ fn backup_vault(
 
 #[tauri::command]
 fn clear_all_version_history(state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
     conn.execute("DELETE FROM pad_versions", [])
         .map_err(|e| e.to_string())?;
@@ -1204,7 +1355,7 @@ fn sanitize_export_filename(title: &str, id: i64) -> String {
 
 #[tauri::command]
 fn export_all_pads(state: State<'_, DbState>, dest_dir: String) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
 
@@ -1220,31 +1371,21 @@ fn export_all_pads(state: State<'_, DbState>, dest_dir: String) -> Result<String
             let cn: Vec<u8> = row.get(3)?;
             let cc: Vec<u8> = row.get(4)?;
 
-            let title_nonce = Nonce::from_slice(&tn);
-            let title_dec = cipher
-                .decrypt(title_nonce, tc.as_ref())
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let title = String::from_utf8(title_dec).map_err(|_| rusqlite::Error::InvalidQuery)?;
-
-            let content_nonce = Nonce::from_slice(&cn);
-            let content_dec = cipher
-                .decrypt(content_nonce, cc.as_ref())
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let content =
-                String::from_utf8(content_dec).map_err(|_| rusqlite::Error::InvalidQuery)?;
-
+            let (title, content) = decrypt_pad_fields(&cipher, &tn, &tc, &cn, &cc);
             Ok((id, title, content))
         })
         .map_err(|e| e.to_string())?;
 
+    let mut exported = 0usize;
     for pad_res in pad_iter {
         let (id, title, content) = pad_res.map_err(|e| e.to_string())?;
         let filename = sanitize_export_filename(&title, id);
         let path = std::path::Path::new(&dest_dir).join(filename);
         std::fs::write(path, content).map_err(|e| e.to_string())?;
+        exported += 1;
     }
 
-    Ok("Exported all pads".to_string())
+    Ok(format!("Exported {} note{}", exported, if exported == 1 { "" } else { "s" }))
 }
 
 #[tauri::command]
@@ -1259,7 +1400,7 @@ async fn change_password(
     #[allow(unreachable_code)]
     let res = (|| -> Result<String, String> {
         // 1. Verify old password
-        let app_dir = app_handle.path().app_data_dir().unwrap();
+        let app_dir = get_app_dir(&app_handle)?;
         let master_path = app_dir.join("vault_master.txt");
         let stored_hash = fs::read_to_string(&master_path).map_err(|e| e.to_string())?;
         let parsed_hash = PasswordHash::new(&stored_hash).map_err(|e| e.to_string())?;
@@ -1270,7 +1411,7 @@ async fn change_password(
 
         // 2. Fetch all data from DB
         let (all_notes, all_pads, all_versions) = {
-            let db_lock = state.0.lock().unwrap();
+            let db_lock = lock_db(&state)?;
             let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
             let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
 
@@ -1330,7 +1471,7 @@ async fn change_password(
         };
 
         // 3. Re-encrypt with new key
-        let app_dir = app_handle.path().app_data_dir().unwrap();
+        let app_dir = get_app_dir(&app_handle)?;
         let salt = get_or_create_vault_salt(&app_dir)?;
         let new_key = derive_key(&new_password, &salt)?;
         let new_cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&new_key.0));
@@ -1439,7 +1580,7 @@ fn update_pad_metadata(
     tab_index: Option<i32>,
     state: State<'_, DbState>,
 ) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     if let Some(active) = is_active {
@@ -1489,7 +1630,7 @@ fn update_pad_file_path(
     file_path: String,
     state: State<'_, DbState>,
 ) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     conn.execute(
@@ -1503,7 +1644,7 @@ fn update_pad_file_path(
 
 #[tauri::command]
 fn close_pad_tab(id: i64, state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     conn.execute(
@@ -1517,7 +1658,7 @@ fn close_pad_tab(id: i64, state: State<'_, DbState>) -> Result<String, String> {
 
 #[tauri::command]
 fn open_pad_tab(id: i64, state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     // Unset current active
@@ -1582,7 +1723,7 @@ fn upload_custom_font(
     src_path: String,
 ) -> Result<String, String> {
     let safe_name = sanitize_font_name(&name)?;
-    let app_dir = app_handle.path().app_data_dir().unwrap();
+    let app_dir = get_app_dir(&app_handle)?;
     let fonts_dir = app_dir.join("custom_fonts");
     fs::create_dir_all(&fonts_dir).map_err(|e| e.to_string())?;
 
@@ -1601,7 +1742,7 @@ fn upload_custom_font(
 
 #[tauri::command]
 fn get_custom_fonts(app_handle: tauri::AppHandle) -> Result<Vec<(String, String)>, String> {
-    let app_dir = app_handle.path().app_data_dir().unwrap();
+    let app_dir = get_app_dir(&app_handle)?;
     let fonts_dir = app_dir.join("custom_fonts");
 
     if !fonts_dir.exists() {
@@ -1615,7 +1756,10 @@ fn get_custom_fonts(app_handle: tauri::AppHandle) -> Result<Vec<(String, String)
         if path
             .extension()
             .and_then(|s| s.to_str())
-            .map(|e| e == "ttf" || e == "otf")
+            .map(|e| {
+                let lower = e.to_lowercase();
+                lower == "ttf" || lower == "otf" || lower == "woff2"
+            })
             .unwrap_or(false)
         {
             let name = path.file_stem().unwrap().to_string_lossy().to_string();
@@ -1628,20 +1772,25 @@ fn get_custom_fonts(app_handle: tauri::AppHandle) -> Result<Vec<(String, String)
 #[tauri::command]
 fn delete_custom_font(app_handle: tauri::AppHandle, name: String) -> Result<String, String> {
     let safe_name = sanitize_font_name(&name)?;
-    let app_dir = app_handle.path().app_data_dir().unwrap();
+    let app_dir = get_app_dir(&app_handle)?;
     let fonts_dir = app_dir.join("custom_fonts");
 
     let ttf_path = fonts_dir.join(format!("{}.ttf", safe_name));
     let otf_path = fonts_dir.join(format!("{}.otf", safe_name));
+    let woff2_path = fonts_dir.join(format!("{}.woff2", safe_name));
 
     verify_safe_font_path(&ttf_path, &fonts_dir)?;
     verify_safe_font_path(&otf_path, &fonts_dir)?;
+    verify_safe_font_path(&woff2_path, &fonts_dir)?;
 
     if ttf_path.exists() {
         fs::remove_file(ttf_path).map_err(|e| e.to_string())?;
     }
     if otf_path.exists() {
         fs::remove_file(otf_path).map_err(|e| e.to_string())?;
+    }
+    if woff2_path.exists() {
+        fs::remove_file(woff2_path).map_err(|e| e.to_string())?;
     }
 
     Ok("Deleted".to_string())
@@ -1657,54 +1806,48 @@ fn save_pad_version(
     retention: i32,
     state: State<'_, DbState>,
 ) -> Result<i64, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
 
     // Check if the latest version has the same content (deduplication)
     {
+        type LatestVersionRow = (i64, Vec<u8>, Vec<u8>, Option<String>);
         let mut stmt = conn
-            .prepare("SELECT id, content_nonce, content_ciphertext, label FROM pad_versions WHERE pad_id = ?1 ORDER BY created_at DESC LIMIT 1")
+            .prepare("SELECT id, content_nonce, content_ciphertext, label FROM pad_versions WHERE pad_id = ?1 ORDER BY id DESC LIMIT 1")
             .map_err(|e| e.to_string())?;
 
-        let latest: Option<(i64, Vec<u8>, Vec<u8>, Option<String>)> = stmt
+        let latest: Option<LatestVersionRow> = stmt
             .query_row(params![pad_id], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })
             .ok();
 
         if let Some((row_id, nonce_bytes, ciphertext, current_label)) = latest {
-            let nonce = Nonce::from_slice(&nonce_bytes);
-            if let Ok(decrypted) = cipher.decrypt(nonce, ciphertext.as_ref()) {
-                if let Ok(prev_content) = String::from_utf8(decrypted) {
-                    if prev_content == content {
-                        if let Some(ref new_label) = label {
-                            if current_label.as_ref() != Some(new_label) {
-                                conn.execute(
-                                    "UPDATE pad_versions SET label = ?1 WHERE id = ?2",
-                                    params![new_label, row_id],
-                                )
-                                .map_err(|e| e.to_string())?;
-                                return Ok(row_id);
-                            }
+            if let Some(prev_content) = try_decrypt_str(&cipher, &nonce_bytes, &ciphertext) {
+                if prev_content == content {
+                    if let Some(ref new_label) = label {
+                        if current_label.as_ref() != Some(new_label) {
+                            conn.execute(
+                                "UPDATE pad_versions SET label = ?1 WHERE id = ?2",
+                                params![new_label, row_id],
+                            )
+                            .map_err(|e| e.to_string())?;
+                            return Ok(row_id);
                         }
-                        return Ok(-1); // No change, skip
                     }
+                    return Ok(-1); // No change, skip
                 }
             }
         }
     }
 
     // Encrypt the content
-    let mut cn = [0u8; 12];
-    OsRng.fill_bytes(&mut cn);
-    let content_ct = cipher
-        .encrypt(Nonce::from_slice(&cn), content.as_bytes())
-        .map_err(|e| format!("Encryption failed: {}", e))?;
+    let (cn, content_ct) = encrypt_str(&cipher, &content)?;
 
     conn.execute(
         "INSERT INTO pad_versions (pad_id, content_nonce, content_ciphertext, created_at, label) VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP, ?4)",
-        params![pad_id, cn.to_vec(), content_ct, label],
+        params![pad_id, cn, content_ct, label],
     )
     .map_err(|e| e.to_string())?;
 
@@ -1712,8 +1855,8 @@ fn save_pad_version(
 
     // Cleanup: keep only the latest N versions per pad
     conn.execute(
-        "DELETE FROM pad_versions WHERE pad_id = ?1 AND id NOT IN (SELECT id FROM pad_versions WHERE pad_id = ?1 ORDER BY created_at DESC LIMIT ?2)",
-        params![pad_id, retention],
+        "DELETE FROM pad_versions WHERE pad_id = ?1 AND id NOT IN (SELECT id FROM pad_versions WHERE pad_id = ?1 ORDER BY id DESC LIMIT ?2)",
+        params![pad_id, retention.max(1)],
     )
     .map_err(|e| e.to_string())?;
 
@@ -1722,12 +1865,12 @@ fn save_pad_version(
 
 #[tauri::command]
 fn get_pad_versions(pad_id: i64, state: State<'_, DbState>) -> Result<Vec<PadVersion>, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
 
     let mut stmt = conn
-        .prepare("SELECT id, pad_id, content_nonce, content_ciphertext, created_at, label FROM pad_versions WHERE pad_id = ?1 ORDER BY created_at DESC")
+        .prepare("SELECT id, pad_id, content_nonce, content_ciphertext, created_at, label FROM pad_versions WHERE pad_id = ?1 ORDER BY id DESC")
         .map_err(|e| e.to_string())?;
 
     let version_iter = stmt
@@ -1739,12 +1882,8 @@ fn get_pad_versions(pad_id: i64, state: State<'_, DbState>) -> Result<Vec<PadVer
             let timestamp: String = row.get(4).unwrap_or_default();
             let label: Option<String> = row.get(5).unwrap_or(None);
 
-            let content_nonce = Nonce::from_slice(&content_nonce_bytes);
-            let content_dec = cipher
-                .decrypt(content_nonce, content_ciphertext.as_ref())
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let content =
-                String::from_utf8(content_dec).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let content = try_decrypt_str(&cipher, &content_nonce_bytes, &content_ciphertext)
+                .unwrap_or_else(|| "[Undecryptable snapshot]".to_string());
 
             Ok(PadVersion {
                 id,
@@ -1758,14 +1897,14 @@ fn get_pad_versions(pad_id: i64, state: State<'_, DbState>) -> Result<Vec<PadVer
 
     let mut versions = Vec::new();
     for version in version_iter {
-        versions.push(version.map_err(|e| format!("Decryption error: {}", e))?);
+        versions.push(version.map_err(|e| e.to_string())?);
     }
     Ok(versions)
 }
 
 #[tauri::command]
 fn delete_pad_version(id: i64, state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     conn.execute("DELETE FROM pad_versions WHERE id = ?1", params![id])
@@ -1775,7 +1914,7 @@ fn delete_pad_version(id: i64, state: State<'_, DbState>) -> Result<String, Stri
 
 #[tauri::command]
 fn update_version_label(id: i64, label: Option<String>, state: State<'_, DbState>) -> Result<String, String> {
-    let db_lock = state.0.lock().unwrap();
+    let db_lock = lock_db(&state)?;
     let (conn, _) = db_lock.as_ref().ok_or("Vault is locked")?;
 
     conn.execute(
@@ -1786,13 +1925,282 @@ fn update_version_label(id: i64, label: Option<String>, state: State<'_, DbState
     Ok("Updated".to_string())
 }
 
+#[tauri::command]
+fn run_user_command(
+    cmd: String,
+    stdin_text: Option<String>,
+    env_vars: Option<Vec<(String, String)>>,
+) -> Result<String, String> {
+    integrations::run_shell_command(&cmd, stdin_text.as_deref(), &env_vars.unwrap_or_default())
+}
+
+#[tauri::command]
+fn run_lifecycle_hook(cmd: String, env_vars: Option<Vec<(String, String)>>) -> Result<(), String> {
+    let vars = env_vars.unwrap_or_default();
+    std::thread::spawn(move || {
+        let _ = integrations::run_shell_command(&cmd, None, &vars);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn list_templates(app_handle: tauri::AppHandle) -> Result<Vec<String>, String> {
+    let dir = get_app_dir(&app_handle)?.join("templates");
+    integrations::list_dir_files_with_exts(&dir, &["md", "txt"])
+}
+
+#[tauri::command]
+fn read_template(name: String, app_handle: tauri::AppHandle) -> Result<String, String> {
+    if name.contains("..") || name.contains('/') || name.contains('\\') || name.contains('\0') {
+        return Err("Invalid template filename".to_string());
+    }
+    let dir = get_app_dir(&app_handle)?.join("templates");
+    let path = dir.join(&name);
+    verify_safe_font_path(&path, &dir)?;
+    fs::read_to_string(&path).map_err(|e| format!("Failed to read template: {}", e))
+}
+
+#[tauri::command]
+fn load_snippets(app_handle: tauri::AppHandle) -> Result<Vec<integrations::SnippetFile>, String> {
+    let dir = get_app_dir(&app_handle)?.join("snippets");
+    let files = integrations::list_dir_files_with_exts(&dir, &["json", "code-snippets"])?;
+    let mut out = Vec::new();
+    for file in files {
+        if let Ok(content) = fs::read_to_string(dir.join(&file)) {
+            out.push(integrations::SnippetFile {
+                name: file,
+                content,
+            });
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+fn load_plugins(app_handle: tauri::AppHandle) -> Result<Vec<integrations::PluginPackage>, String> {
+    let dir = get_app_dir(&app_handle)?.join("plugins");
+    integrations::load_plugins_from_dir(&dir)
+}
+
+#[tauri::command]
+fn configure_local_api(
+    enabled: bool,
+    port: u16,
+    token: Option<String>,
+    app_handle: tauri::AppHandle,
+) -> Result<String, String> {
+    integrations::configure_local_api_server(app_handle, enabled, port, token)
+}
+
+#[tauri::command]
+fn import_markdown_folder(src_dir: String, state: State<'_, DbState>) -> Result<usize, String> {
+    let dir = integrations::expand_tilde(&src_dir);
+    let files = integrations::list_dir_files_with_exts(&dir, &["md", "txt"])?;
+    let db_lock = lock_db(&state)?;
+    let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
+
+    let mut count = 0usize;
+    for filename in files {
+        let path = dir.join(&filename);
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let fallback = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Untitled");
+        let (title, content) = integrations::parse_markdown_frontmatter(&raw, fallback);
+
+        let (tn, title_ct) = encrypt_str(&cipher, &title)?;
+        let (cn, content_ct) = encrypt_str(&cipher, &content)?;
+
+        conn.execute(
+            "INSERT INTO secure_pads (title_nonce, title_ciphertext, content_nonce, content_ciphertext, created_at, updated_at, is_open, is_active, tab_index, file_path) VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0, 0, (SELECT COALESCE(MAX(tab_index), 0) + 1 FROM secure_pads), ?5)",
+            params![tn, title_ct, cn, content_ct, path.to_string_lossy().to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+#[tauri::command]
+fn export_json_bundle(dest_path: String, state: State<'_, DbState>) -> Result<usize, String> {
+    let db_lock = lock_db(&state)?;
+    let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
+
+    let mut stmt = conn
+        .prepare("SELECT title_nonce, title_ciphertext, content_nonce, content_ciphertext, created_at, updated_at FROM secure_pads WHERE is_deleted = 0 ORDER BY tab_index ASC")
+        .map_err(|e| e.to_string())?;
+
+    let rows = stmt
+        .query_map(params![], |row| {
+            let tn: Vec<u8> = row.get(0)?;
+            let tc: Vec<u8> = row.get(1)?;
+            let cn: Vec<u8> = row.get(2)?;
+            let cc: Vec<u8> = row.get(3)?;
+            let created_at: String = row.get(4).unwrap_or_default();
+            let updated_at: String = row.get(5).unwrap_or_default();
+            let (title, content) = decrypt_pad_fields(&cipher, &tn, &tc, &cn, &cc);
+            Ok(integrations::PortableNote {
+                title,
+                content,
+                created_at: Some(created_at),
+                updated_at: Some(updated_at),
+            })
+        })
+        .map_err(|e| e.to_string())?;
+
+    let mut notes = Vec::new();
+    for r in rows {
+        notes.push(r.map_err(|e| e.to_string())?);
+    }
+
+    let bundle = serde_json::json!({
+        "app": "bilet",
+        "format": "bilet-portable-v1",
+        "notes": notes,
+    });
+    let json_str = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
+    fs::write(&dest_path, json_str).map_err(|e| e.to_string())?;
+    Ok(notes.len())
+}
+
+#[tauri::command]
+fn import_json_bundle(src_path: String, state: State<'_, DbState>) -> Result<usize, String> {
+    let raw = fs::read_to_string(&src_path).map_err(|e| e.to_string())?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON bundle: {}", e))?;
+
+    let notes_val = if parsed.is_array() {
+        parsed
+    } else if let Some(arr) = parsed.get("notes") {
+        arr.clone()
+    } else {
+        return Err("Expected JSON array or { \"notes\": [...] }".to_string());
+    };
+
+    let notes: Vec<integrations::PortableNote> =
+        serde_json::from_value(notes_val).map_err(|e| format!("Invalid notes format: {}", e))?;
+
+    let db_lock = lock_db(&state)?;
+    let (conn, key) = db_lock.as_ref().ok_or("Vault is locked")?;
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0));
+
+    let mut count = 0usize;
+    for note in notes {
+        let (tn, title_ct) = encrypt_str(&cipher, &note.title)?;
+        let (cn, content_ct) = encrypt_str(&cipher, &note.content)?;
+
+        conn.execute(
+            "INSERT INTO secure_pads (title_nonce, title_ciphertext, content_nonce, content_ciphertext, created_at, updated_at, is_open, is_active, tab_index) VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0, 0, (SELECT COALESCE(MAX(tab_index), 0) + 1 FROM secure_pads))",
+            params![tn, title_ct, cn, content_ct],
+        )
+        .map_err(|e| e.to_string())?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+fn collect_startup_payload() -> Option<StartupPayload> {
+    use std::io::{IsTerminal, Read};
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    for arg in &args {
+        if let Some(uri) = integrations::parse_bilet_uri(arg) {
+            if uri.action == "open" {
+                if let Some(file) = uri.file {
+                    let path = integrations::expand_tilde(&file);
+                    if let Ok(content) = fs::read_to_string(&path) {
+                        let title = path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("Untitled")
+                            .to_string();
+                        return Some(StartupPayload {
+                            title,
+                            content,
+                            file_path: Some(path.to_string_lossy().to_string()),
+                        });
+                    }
+                }
+            } else {
+                let content = uri.content.unwrap_or_default();
+                let title = uri
+                    .title
+                    .unwrap_or_else(|| content.lines().next().unwrap_or("Untitled").trim().to_string());
+                return Some(StartupPayload {
+                    title,
+                    content,
+                    file_path: None,
+                });
+            }
+        }
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--new" || a == "-n") {
+        let content = args.get(pos + 1).cloned().unwrap_or_default();
+        return Some(StartupPayload {
+            title: content.lines().next().unwrap_or("Untitled").trim().to_string(),
+            content,
+            file_path: None,
+        });
+    }
+
+    for arg in &args {
+        if !arg.starts_with('-') {
+            let path = std::path::PathBuf::from(arg);
+            if path.is_file() {
+                if let Ok(content) = fs::read_to_string(&path) {
+                    let title = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Untitled")
+                        .to_string();
+                    return Some(StartupPayload {
+                        title,
+                        content,
+                        file_path: Some(path.to_string_lossy().to_string()),
+                    });
+                }
+            }
+        }
+    }
+
+    let mut stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        let mut buf = String::new();
+        if stdin.read_to_string(&mut buf).is_ok() && !buf.is_empty() {
+            let title = buf
+                .lines()
+                .next()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .unwrap_or("Piped Input")
+                .to_string();
+            return Some(StartupPayload {
+                title,
+                content: buf,
+                file_path: None,
+            });
+        }
+    }
+
+    None
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(DbState(Mutex::new(None)))
         .manage(AppState {
             minimize_to_tray: Mutex::new(true),
+            tray_available: AtomicBool::new(false),
+            last_config_hash: AtomicU64::new(0),
+            startup_payload: Mutex::new(collect_startup_payload()),
         })
+        .manage(integrations::LocalApiServerState::default())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec![]),
@@ -1844,7 +2252,27 @@ pub fn run() {
             change_password,
             clear_all_version_history,
             get_app_data_dir,
-            export_all_pads
+            export_all_pads,
+            read_config,
+            write_config,
+            get_config_path,
+            list_external_themes,
+            read_external_theme,
+            read_external_file,
+            read_user_css,
+            list_system_fonts,
+            take_startup_payload,
+            mirror_pad_to_folder,
+            run_user_command,
+            run_lifecycle_hook,
+            list_templates,
+            read_template,
+            load_snippets,
+            load_plugins,
+            configure_local_api,
+            import_markdown_folder,
+            export_json_bundle,
+            import_json_bundle
         ])
         .setup(|app| {
             let ctrl_shift_n =
@@ -1864,8 +2292,7 @@ pub fn run() {
             let show_i = MenuItem::with_id(app, "show", "Show App", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
 
-            let _tray = TrayIconBuilder::new()
-                .icon(app.default_window_icon().unwrap().clone())
+            let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "quit" => {
@@ -1878,22 +2305,150 @@ pub fn run() {
                         }
                     }
                     _ => {}
-                })
-                .build(app)?;
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+
+            match tray_builder.build(app) {
+                Ok(_) => {
+                    app.state::<AppState>()
+                        .tray_available
+                        .store(true, Ordering::Relaxed);
+                }
+                Err(err) => {
+                    eprintln!("Warning: failed to initialize system tray icon: {}", err);
+                }
+            }
+
+            // Lightweight background watcher for external edits to config.json
+            let watch_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let config_path = match watch_handle.path().app_data_dir() {
+                    Ok(dir) => dir.join("config.json"),
+                    Err(_) => return,
+                };
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    if let Ok(content) = fs::read_to_string(&config_path) {
+                        let new_hash = hash_str(&content);
+                        let state = watch_handle.state::<AppState>();
+                        let prev = state.last_config_hash.load(Ordering::Relaxed);
+                        if prev != 0 && new_hash != prev {
+                            state.last_config_hash.store(new_hash, Ordering::Relaxed);
+                            let _ = watch_handle.emit("config-changed", content);
+                        }
+                    }
+                }
+            });
 
             Ok(())
         })
-        .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { api, .. } => {
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();
-                let minimize = state.minimize_to_tray.lock().unwrap();
-                if *minimize {
-                    window.hide().unwrap();
+                let minimize = state.minimize_to_tray.lock().map(|g| *g).unwrap_or(false);
+                let has_tray = state.tray_available.load(Ordering::Relaxed);
+                if minimize && has_tray {
+                    let _ = window.hide();
                     api.prevent_close();
                 }
             }
-            _ => {}
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_try_decrypt_str_roundtrip_and_invalid_nonce() {
+        let key = [7u8; 32];
+        let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
+        let nonce_bytes = [3u8; 12];
+        let ciphertext = cipher
+            .encrypt(Nonce::from_slice(&nonce_bytes), b"hello bilet".as_ref())
+            .unwrap();
+
+        assert_eq!(
+            try_decrypt_str(&cipher, &nonce_bytes, &ciphertext).as_deref(),
+            Some("hello bilet")
+        );
+        // Short/corrupt nonce must return None instead of panicking
+        assert_eq!(try_decrypt_str(&cipher, &[1, 2, 3], &ciphertext), None);
+        // Wrong key must return None
+        let wrong_cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&[9u8; 32]));
+        assert_eq!(try_decrypt_str(&wrong_cipher, &nonce_bytes, &ciphertext), None);
+    }
+
+    #[test]
+    fn test_decrypt_pad_fields_graceful_fallback() {
+        let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&[5u8; 32]));
+        let (title, content) = decrypt_pad_fields(&cipher, &[0u8; 4], b"bad", &[0u8; 12], b"bad");
+        assert!(title.contains("Corrupted"));
+        assert!(content.contains("could not be decrypted"));
+    }
+
+    #[test]
+    fn test_sanitize_export_filename() {
+        assert_eq!(sanitize_export_filename("My Note/../../etc", 4), "My Noteetc (4).txt");
+        assert_eq!(sanitize_export_filename("   ", 2), "Untitled (2).txt");
+        assert_eq!(sanitize_export_filename("CON", 9), "_CON (9).txt");
+        assert_eq!(sanitize_export_filename("nul", 1), "_nul (1).txt");
+    }
+
+    #[test]
+    fn test_sanitize_font_name_and_path_traversal() {
+        assert_eq!(sanitize_font_name("JetBrains_Mono-1").unwrap(), "JetBrains_Mono-1");
+        assert!(sanitize_font_name("../evil").is_err());
+        assert!(sanitize_font_name("dir/font").is_err());
+        assert!(sanitize_font_name("   ").is_err());
+
+        let base = std::path::Path::new("/tmp/custom_fonts");
+        assert!(verify_safe_font_path(&base.join("Safe.ttf"), base).is_ok());
+        assert!(verify_safe_font_path(std::path::Path::new("/tmp/other/Safe.ttf"), base).is_err());
+    }
+
+    #[test]
+    fn test_sqlite_foreign_key_cascade_on_pad_versions() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE secure_pads (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT);
+             CREATE TABLE pad_versions (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 pad_id INTEGER NOT NULL,
+                 FOREIGN KEY (pad_id) REFERENCES secure_pads(id) ON DELETE CASCADE
+             );",
+        )
+        .unwrap();
+
+        conn.execute("INSERT INTO secure_pads (title) VALUES ('test')", []).unwrap();
+        let pad_id = conn.last_insert_rowid();
+        conn.execute("INSERT INTO pad_versions (pad_id) VALUES (?1)", params![pad_id]).unwrap();
+
+        conn.execute("DELETE FROM secure_pads WHERE id = ?1", params![pad_id]).unwrap();
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pad_versions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn test_validate_and_write_config_file() {
+        let dir = std::env::temp_dir().join("bilet_config_test");
+        let path = dir.join("config.json");
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(validate_and_write_config_file(&path, "{ invalid json").is_err());
+        assert!(!path.exists());
+
+        let valid = r#"{"theme": {"mode": "dark"}}"#;
+        assert!(validate_and_write_config_file(&path, valid).is_ok());
+        assert_eq!(fs::read_to_string(&path).unwrap(), valid);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

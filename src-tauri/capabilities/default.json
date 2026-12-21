@@ -11,6 +11,7 @@
     "core:window:allow-minimize",
     "core:window:allow-maximize",
     "core:window:allow-close",
+    "core:window:allow-start-dragging",
     "autostart:allow-enable",
     "autostart:allow-disable",
     "autostart:allow-is-enabled",
@@ -19,6 +20,7 @@
     "dialog:default",
     "fs:default",
     "fs:allow-read",
-    "core:window:allow-set-always-on-top"
+    "core:window:allow-set-always-on-top",
+    "updater:default"
   ]
 }

@@ -6,7 +6,7 @@
   </div>
 </div>
 
-<div class="titlebar" data-tauri-drag-region (mousedown)="startWindowDrag($event)">
+<div class="titlebar" *ngIf="appConfig.ui.showTitlebar" data-tauri-drag-region (mousedown)="startWindowDrag($event)">
   <div class="window-controls">
     <button class="control close" (click)="close()"></button>
     <button class="control minimize" (click)="minimize()"></button>
@@ -14,7 +14,15 @@
   </div>
   <div class="title-text" data-tauri-drag-region>bilet</div>
   <div class="header-actions">
-    <button class="help-btn workspace-btn" (click)="toggleDocumentDrawer()" [class.active]="showDrawer" title="All Workspace Notes (Ctrl+O)">
+    <button class="help-btn pin-btn" *ngIf="appConfig.ui.showTitlebarActions.pin" (click)="toggleStickyMode()" [class.active]="isSticky"
+      [title]="isSticky ? 'Unpin from Top (Alt+Shift+P)' : 'Always on Top (Alt+Shift+P)'">
+      <svg viewBox="0 0 24 24" [attr.fill]="isSticky ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 17v5"/>
+        <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>
+      </svg>
+    </button>
+
+    <button class="help-btn workspace-btn" *ngIf="appConfig.ui.showTitlebarActions.workspace" (click)="toggleDocumentDrawer()" [class.active]="showDrawer" title="All Workspace Notes (Ctrl+O)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <path d="M8 3.5h8l3.5 3.5V17a2 2 0 0 1-2 2H16" opacity="0.45"/>
         <polyline points="16 3.5 16 7 19.5 7" opacity="0.45"/>
@@ -24,21 +32,21 @@
       </svg>
     </button>
 
-    <button class="help-btn" (click)="showBin = true; loadBinItems()" [class.active]="showBin" title="History & Trash (Ctrl+Shift+B)">
+    <button class="help-btn" *ngIf="appConfig.ui.showTitlebarActions.history" (click)="showBin = true; loadBinItems()" [class.active]="showBin" title="History & Trash (Ctrl+Shift+B)">
       <svg viewBox="0 0 24 24" fill="currentColor">
         <path
           d="M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0 0,0 4,12H1L4.89,15.89L4.96,16.03L9,12H6A7,7 0 0,1 13,5A7,7 0 0,1 20,12A7,7 0 0,1 13,19C11.07,19 9.32,18.21 8.06,16.94L6.64,18.36C8.27,20 10.5,21 13,21A9,9 0 0,0 22,12A9,9 0 0,0 13,3Z" />
       </svg>
     </button>
 
-    <button class="help-btn" title="Help & Shortcuts (Ctrl+H)" [class.active]="showHelp" (click)="showHelp = true">
+    <button class="help-btn" *ngIf="appConfig.ui.showTitlebarActions.help" title="Help & Shortcuts (Ctrl+H)" [class.active]="showHelp" (click)="showHelp = true">
       <svg viewBox="0 0 24 24" fill="currentColor">
         <path
           d="M11.07,12.85C11.17,12.45 11.39,12.11 11.73,11.82C12.07,11.53 12.39,11.23 12.68,10.93C12.97,10.63 13.11,10.3 13.11,9.94C13.11,9.58 12.97,9.27 12.7,9C12.42,8.73 12.07,8.59 11.64,8.59C11.19,8.59 10.84,8.73 10.58,9C10.32,9.27 10.15,9.62 10.08,10.04L8.06,9.22C8.25,8.41 8.65,7.74 9.27,7.21C9.89,6.67 10.68,6.4 11.64,6.4C12.66,6.4 13.5,6.72 14.16,7.35C14.81,7.98 15.14,8.74 15.14,9.65C15.14,10.33 14.96,10.92 14.59,11.4C14.23,11.89 13.78,12.39 13.25,12.91L12.72,13.43C12.56,13.59 12.45,13.75 12.39,13.91C12.33,14.07 12.29,14.34 12.28,14.73H10.19C10.2,14 10.35,13.37 10.61,12.87C10.61,12.87 11.07,12.85 11.07,12.85M12.5,19A1.25,1.25 0 0,1 11.25,17.75A1.25,1.25 0 0,1 12.5,16.5A1.25,1.25 0 0,1 13.75,17.75A1.25,1.25 0 0,1 12.5,19M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z" />
       </svg>
     </button>
 
-    <button class="help-btn" (click)="toggleSettings()" [class.active]="showSettings" title="Settings">
+    <button class="help-btn" *ngIf="appConfig.ui.showTitlebarActions.settings" (click)="toggleSettings()" [class.active]="showSettings" title="Settings (Ctrl+,)">
       <svg viewBox="0 0 24 24" fill="currentColor">
         <path d="M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.35 19.43,11.03L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.97 19.05,5.05L16.56,6.05C16.04,5.65 15.44,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.56,5.32 7.96,5.65 7.44,6.05L4.95,5.05C4.73,4.97 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11.03C4.53,11.35 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.95C7.96,18.35 8.56,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.44,18.68 16.04,18.35 16.56,17.95L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z" />
       </svg>
@@ -51,8 +59,9 @@
 <div class="notepad-container">
 
   <!-- Tab Bar -->
-  <div class="tab-bar">
+  <div class="tab-bar" *ngIf="appConfig.ui.showTabBar">
     <div class="tab" *ngFor="let pad of openOrderedTabs" (click)="switchTab(pad.id)"
+      (auxclick)="$event.button === 1 && closeTab(pad.id, $event)"
       [class.active]="activeTabId === pad.id">
       <div class="tab-title-wrapper">
         <span class="tab-title">{{ getPadTabTitle(pad) }}</span>
@@ -73,24 +82,25 @@
     <div class="find-row">
       <div class="fr-input-wrapper">
         <input #findInputRef class="fr-input" [(ngModel)]="searchTerm" (input)="onSearchInput()" placeholder="Find"
-          (keydown.enter)="nextMatch()" (keydown.escape)="closeFindReplace()">
+          (keydown.enter)="$any($event).shiftKey ? prevMatch() : nextMatch()" (keydown.escape)="closeFindReplace()">
         <span class="match-count" *ngIf="searchTerm">{{ findMatches.length > 0 ? currentFindIndex + 1 : 0 }} of {{
           findMatches.length }}</span>
       </div>
-      <button class="fr-btn" [class.active]="matchCase" (click)="toggleMatchCase()" title="Match Case">Aa</button>
-      <button class="fr-btn" [class.active]="matchWholeWord" (click)="toggleWholeWord()" title="Whole Word">ab</button>
-      <button class="fr-btn" (click)="prevMatch()" title="Previous Match"
+      <button class="fr-btn" [class.active]="matchCase" (click)="toggleMatchCase()" title="Match Case (Alt+C)">Aa</button>
+      <button class="fr-btn" [class.active]="matchWholeWord" (click)="toggleWholeWord()" title="Whole Word (Alt+W)">ab</button>
+      <button class="fr-btn" (click)="prevMatch()" title="Previous Match (Shift+Enter)"
         [disabled]="findMatches.length === 0">↑</button>
-      <button class="fr-btn" (click)="nextMatch()" title="Next Match" [disabled]="findMatches.length === 0">↓</button>
+      <button class="fr-btn" (click)="nextMatch()" title="Next Match (Enter)" [disabled]="findMatches.length === 0">↓</button>
     </div>
     <div class="replace-row">
       <div class="fr-input-wrapper">
-        <input class="fr-input" [(ngModel)]="replaceTerm" placeholder="Replace" (keydown.enter)="replaceMatch()"
+        <input class="fr-input" [(ngModel)]="replaceTerm" placeholder="Replace"
+          (keydown.enter)="$any($event).ctrlKey ? replaceAllMatches() : replaceMatch()"
           (keydown.escape)="closeFindReplace()">
       </div>
-      <button class="fr-btn replace-btn" (click)="replaceMatch()" title="Replace"
+      <button class="fr-btn replace-btn" (click)="replaceMatch()" title="Replace (Enter)"
         [disabled]="findMatches.length === 0">Replace</button>
-      <button class="fr-btn replace-btn" (click)="replaceAllMatches()" title="Replace All"
+      <button class="fr-btn replace-btn" (click)="replaceAllMatches()" title="Replace All (Ctrl+Enter)"
         [disabled]="findMatches.length === 0">All</button>
     </div>
   </div>
@@ -120,7 +130,7 @@
           </span>
         </div>
         <div class="version-header-actions">
-          <button class="version-checkpoint-btn" (click)="createCheckpoint()" title="Create Checkpoint Snapshot">
+          <button class="version-checkpoint-btn" (click)="createCheckpoint()" title="Create Checkpoint Snapshot (C)">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12">
               <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path>
               <line x1="4" y1="22" x2="4" y2="15"></line>
@@ -176,7 +186,7 @@
                   <span class="version-time">{{ timeAgo(ver.timestamp) }}</span>
                 </div>
 
-                <button class="version-delete-btn" (click)="deleteVersion(ver, $event)" title="Delete snapshot">
+                <button class="version-delete-btn" (click)="deleteVersion(ver, $event)" title="Delete snapshot (Del)">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="11" height="11">
                     <line x1="18" y1="6" x2="6" y2="18" />
                     <line x1="6" y1="6" x2="18" y2="18" />
@@ -250,15 +260,9 @@
           <div class="settings-group-title">Appearance</div>
           <div class="settings-card">
             
-            <div class="settings-row" (click)="toggleDarkMode()">
-              <div class="settings-row-main">
-                <span class="settings-row-label">Dark Theme</span>
-                <span class="settings-row-desc">Switch dark / light mode</span>
-              </div>
-              <div class="mini-toggle" [class.active]="isDarkMode">
-                <div class="mini-toggle-thumb"></div>
-              </div>
-            </div>
+            <app-studio-toggle-row label="Dark Theme" description="Switch dark / light mode"
+              [checked]="isDarkMode" (toggled)="toggleDarkMode()">
+            </app-studio-toggle-row>
 
             <div class="settings-row clickable" (click)="toggleFontSettings()">
               <div class="settings-row-main">
@@ -293,48 +297,56 @@
           <div class="settings-group-title">Editor</div>
           <div class="settings-card">
 
-            <div class="settings-row" (click)="toggleWordWrap()">
-              <div class="settings-row-main">
-                <span class="settings-row-label">Word Wrap</span>
-                <span class="settings-row-desc">Wrap overflowing lines</span>
-              </div>
-              <div class="mini-toggle" [class.active]="wordWrap">
-                <div class="mini-toggle-thumb"></div>
-              </div>
-            </div>
+            <app-studio-toggle-row label="Word Wrap" description="Wrap overflowing lines"
+              [checked]="wordWrap" (toggled)="toggleWordWrap()">
+            </app-studio-toggle-row>
 
-            <div class="settings-row" (click)="toggleStatusBar()">
-              <div class="settings-row-main">
-                <span class="settings-row-label">Status Bar</span>
-                <span class="settings-row-desc">Word, char &amp; line metrics</span>
-              </div>
-              <div class="mini-toggle" [class.active]="showStatusBar">
-                <div class="mini-toggle-thumb"></div>
-              </div>
-            </div>
+            <app-studio-toggle-row label="Status Bar" description="Word, char &amp; line metrics"
+              [checked]="showStatusBar" (toggled)="toggleStatusBar()">
+            </app-studio-toggle-row>
 
-            <div class="settings-row" (click)="toggleStickyMode()">
+            <app-studio-toggle-row label="Vim Mode" description="Modal editing &amp; Vim motions"
+              [checked]="vimConfig.enabled" (toggled)="toggleVimMode()">
+            </app-studio-toggle-row>
+
+            <div class="settings-row clickable" (click)="openVimConfig()">
               <div class="settings-row-main">
-                <span class="settings-row-label">Always on Top</span>
-                <span class="settings-row-desc">Pin window above other apps</span>
+                <span class="settings-row-label">Vim Configuration</span>
+                <span class="settings-row-desc">Line numbers, escape key &amp; guide</span>
               </div>
-              <div class="mini-toggle" [class.active]="isSticky">
-                <div class="mini-toggle-thumb"></div>
+              <div class="font-chip">
+                <span class="font-chip-name">{{ vimConfig.enabled ? 'Active' : 'Off' }}</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12">
+                  <polyline points="9 18 15 12 9 6" />
+                </svg>
               </div>
             </div>
 
           </div>
         </div>
 
-        <!-- Card: Storage -->
+        <!-- Card: Configuration & Data -->
         <div class="settings-group">
-          <div class="settings-group-title">Storage</div>
+          <div class="settings-group-title">Configuration &amp; Data</div>
           <div class="settings-card">
+
+            <div class="settings-row clickable" (click)="openConfigEditor()">
+              <div class="settings-row-main">
+                <span class="settings-row-label">Edit config.json</span>
+                <span class="settings-row-desc">Full theme, tray, startup, plugins &amp; API</span>
+              </div>
+              <div class="font-chip">
+                <span class="font-chip-name">JSON</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12">
+                  <polyline points="9 18 15 12 9 6" />
+                </svg>
+              </div>
+            </div>
 
             <div class="settings-row">
               <div class="settings-row-main">
                 <span class="settings-row-label">Export All Notes</span>
-                <span class="settings-row-desc">Save notes locally as files</span>
+                <span class="settings-row-desc">Save notes locally as .txt files</span>
               </div>
               <button class="minimal-btn" (click)="startBulkExport()">Export</button>
             </div>
@@ -396,47 +408,58 @@
 
   <!-- Status Bar -->
   <div class="status-bar" *ngIf="activePad && showStatusBar">
-    <!-- Smart actions (visible when text is selected) -->
+    <div class="status-bar-left">
+      <button class="vim-mode-pill" *ngIf="vimConfig.enabled" (click)="openVimConfig()"
+        [class.insert]="vimModeLabel === 'INSERT'"
+        [class.visual]="vimModeLabel === 'VISUAL' || vimModeLabel === 'V-LINE' || vimModeLabel === 'V-BLOCK'"
+        [class.replace]="vimModeLabel === 'REPLACE'"
+        title="Vim Mode active — click to configure (Alt+Shift+V)">
+        <span class="vim-mode-dot"></span>
+        <span>{{ vimModeLabel }}</span>
+      </button>
+      <button class="plugin-status-item" *ngFor="let item of integrations.pluginStatusItems"
+        [title]="item.title || item.text" (click)="item.onClick && item.onClick()">
+        {{ item.text }}
+      </button>
+    </div>
 
-    <span class="status-stat"><span class="status-code">W</span>{{ padStats.w }}</span>
-    <span class="status-divider">·</span>
-    <span class="status-stat"><span class="status-code">C</span>{{ padStats.c }}</span>
-    <span class="status-divider">·</span>
-    <span class="status-stat"><span class="status-code">L</span>{{ padStats.l }}</span>
-    <span class="status-divider">·</span>
-    <button class="status-action" (click)="toggleVersionHistory()" title="Time Travel">
-      <svg viewBox="0 0 24 24" fill="currentColor" width="10" height="10"
-        style="vertical-align: -1px; margin-right: 2px;">
-        <path
-          d="M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0 0,0 4,12H1L4.89,15.89L4.96,16.03L9,12H6A7,7 0 0,1 13,5A7,7 0 0,1 20,12A7,7 0 0,1 13,19C11.07,19 9.32,18.21 8.06,16.94L6.64,18.36C8.27,20 10.5,21 13,21A9,9 0 0,0 22,12A9,9 0 0,0 13,3Z" />
-      </svg>History
-    </button>
+    <div class="status-bar-right">
+      <ng-container *ngIf="appConfig.ui.statusBar.selection && selectedPadText.length > 0">
+        <span class="status-stat"><span class="status-code">Sel</span>{{ selectedPadText.length }}</span>
+        <span class="status-divider">·</span>
+      </ng-container>
+      <ng-container *ngIf="appConfig.ui.statusBar.words">
+        <span class="status-stat"><span class="status-code">W</span>{{ padStats.w }}</span>
+        <span class="status-divider" *ngIf="appConfig.ui.statusBar.chars || appConfig.ui.statusBar.lines || appConfig.ui.statusBar.historyButton">·</span>
+      </ng-container>
+      <ng-container *ngIf="appConfig.ui.statusBar.chars">
+        <span class="status-stat"><span class="status-code">C</span>{{ padStats.c }}</span>
+        <span class="status-divider" *ngIf="appConfig.ui.statusBar.lines || appConfig.ui.statusBar.historyButton">·</span>
+      </ng-container>
+      <ng-container *ngIf="appConfig.ui.statusBar.lines">
+        <span class="status-stat"><span class="status-code">L</span>{{ padStats.l }}</span>
+        <span class="status-divider" *ngIf="appConfig.ui.statusBar.historyButton">·</span>
+      </ng-container>
+      <button class="status-action" *ngIf="appConfig.ui.statusBar.historyButton" (click)="toggleVersionHistory()" title="Time Travel">
+        <svg viewBox="0 0 24 24" fill="currentColor" width="10" height="10"
+          style="vertical-align: -1px; margin-right: 2px;">
+          <path
+            d="M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0 0,0 4,12H1L4.89,15.89L4.96,16.03L9,12H6A7,7 0 0,1 13,5A7,7 0 0,1 20,12A7,7 0 0,1 13,19C11.07,19 9.32,18.21 8.06,16.94L6.64,18.36C8.27,20 10.5,21 13,21A9,9 0 0,0 22,12A9,9 0 0,0 13,3Z" />
+        </svg>History
+      </button>
+    </div>
   </div>
 
 </div>
 
 <!-- Pad Close Confirmation Modal -->
-<div class="help-overlay save-prompt-overlay" *ngIf="isConfirmingPadCloseId"
-  (click)="handlePadCloseModalAction('cancel')">
-  <div class="help-content prompt-modal-box" (click)="$event.stopPropagation()">
-    <div class="prompt-icon-wrapper warning">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
-        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-        <line x1="12" y1="9" x2="12" y2="13" />
-        <line x1="12" y1="17" x2="12.01" y2="17" />
-      </svg>
-    </div>
-    <div class="prompt-text-group">
-      <h3 class="prompt-title">Unsaved Changes</h3>
-      <p class="prompt-desc">This note has unsaved changes. What would you like to do before closing?</p>
-    </div>
-    <div class="prompt-actions-row">
-      <button class="studio-btn secondary" (click)="handlePadCloseModalAction('cancel')">Cancel</button>
-      <button class="studio-btn danger" (click)="handlePadCloseModalAction('delete')">Discard</button>
-      <button class="studio-btn primary" (click)="handlePadCloseModalAction('saveAndDelete')">Save & Close</button>
-    </div>
-  </div>
-</div>
+<app-studio-dialog [open]="isConfirmingPadCloseId !== null" variant="warning"
+  title="Unsaved Changes" description="This note has unsaved changes. What would you like to do before closing?"
+  (closed)="handlePadCloseModalAction('cancel')">
+  <button class="studio-btn secondary" (click)="handlePadCloseModalAction('cancel')">Cancel</button>
+  <button class="studio-btn danger" (click)="handlePadCloseModalAction('delete')">Discard</button>
+  <button class="studio-btn primary" (click)="handlePadCloseModalAction('saveAndDelete')">Save &amp; Close</button>
+</app-studio-dialog>
 
 <!-- Help Modal -->
 <div class="help-overlay" *ngIf="showHelp" (click)="showHelp = false">
@@ -472,15 +495,37 @@
         <div class="guide-rows">
           <div class="guide-row">
             <span class="guide-row-title">Multi-Tab Workspace</span>
-            <span class="guide-row-desc">Open multiple notes simultaneously. Unsaved changes display a status dot on the tab.</span>
+            <span class="guide-row-desc">Open multiple notes simultaneously. Jump directly with <code>Ctrl + 1–9</code>, cycle with <code>Ctrl + Space</code> / <code>Ctrl + Shift + Space</code>, or browse all notes with <code>Ctrl + O</code> (<code>↑/↓</code> or <code>j/k</code>, <code>Enter</code> to open, <code>Del</code> to archive).</span>
           </div>
           <div class="guide-row">
             <span class="guide-row-title">Search & Replace</span>
-            <span class="guide-row-desc">Press <code>Ctrl + F</code> to toggle search with match counts, case sensitivity, and whole words.</span>
+            <span class="guide-row-desc">Press <code>Ctrl + F</code> to search. Use <code>Alt + C</code> (Match Case), <code>Alt + W</code> (Whole Word), <code>Shift + Enter</code> (Previous Match), and <code>Ctrl + Enter</code> (Replace All).</span>
           </div>
           <div class="guide-row">
-            <span class="guide-row-title">Status Bar Metrics</span>
-            <span class="guide-row-desc">Live word count, line count, character count, and selected characters length.</span>
+            <span class="guide-row-title">Full JSON Customization</span>
+            <span class="guide-row-desc">Press <code>Ctrl + Shift + ,</code> to edit <code>config.json</code> live—customize every color (topbar, tabs, editor, status bar, modals), layout, Vim mappings, UI toggles, and shortcuts. External edits auto-reload.</span>
+          </div>
+          <div class="guide-row">
+            <span class="guide-row-title">Quick Settings & Zoom</span>
+            <span class="guide-row-desc">Open Settings with <code>Ctrl + ,</code>, toggle Dark/Light theme with <code>Ctrl + Shift + L</code>, Word Wrap with <code>Alt + Z</code>, Status Bar with <code>Alt + Shift + S</code>, and zoom font size with <code>Ctrl + =</code> / <code>-</code> / <code>0</code>.</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="guide-section">
+        <div class="guide-section-label">Vim Mode & Keyboard-First Editing</div>
+        <div class="guide-rows">
+          <div class="guide-row">
+            <span class="guide-row-title">Vim Motions</span>
+            <span class="guide-row-desc">Toggle modal editing anytime with <code>Alt + Shift + V</code> or configure it via <code>Alt + V</code> (relative line numbers, <code>jk</code>/<code>jj</code> escape, and insert-mode start).</span>
+          </div>
+          <div class="guide-row">
+            <span class="guide-row-title">Relative Line Numbers</span>
+            <span class="guide-row-desc">Toggle relative line distances with <code>Alt + Shift + R</code> for fast vertical jumps like <code>5j</code> or <code>3k</code>.</span>
+          </div>
+          <div class="guide-row">
+            <span class="guide-row-title">Bilet Ex Commands</span>
+            <span class="guide-row-desc">Use <code>:w</code> (save), <code>:q</code> (close tab), <code>:wq</code> (save &amp; close), <code>:new</code> (new tab), and <code>:bn</code> (next tab) directly from Normal mode.</span>
           </div>
         </div>
       </div>
@@ -490,7 +535,7 @@
         <div class="guide-rows">
           <div class="guide-row">
             <span class="guide-row-title">Automated Snapshots</span>
-            <span class="guide-row-desc">Bilet continuously creates background snapshots as you write without interrupting you.</span>
+            <span class="guide-row-desc">Open Timeline with <code>Ctrl + T</code>. Press <code>C</code> to create a checkpoint, <code>E</code> to rename a label, <code>D</code> to view diff, <code>R</code> to restore, and <code>Del</code> to remove.</span>
           </div>
           <div class="guide-row">
             <span class="guide-row-title">Milestone Labels</span>
@@ -508,7 +553,7 @@
         <div class="guide-rows">
           <div class="guide-row">
             <span class="guide-row-title">Developer Monospace</span>
-            <span class="guide-row-desc">Ships offline with Cascadia Code, Fira Code, and JetBrains Mono.</span>
+            <span class="guide-row-desc">Press <code>Alt + F</code> to switch between Cascadia Code, Fira Code, JetBrains Mono, or your custom fonts using <code>↑/↓</code> and <code>Enter</code>.</span>
           </div>
           <div class="guide-row">
             <span class="guide-row-title">Custom Font Uploads</span>
@@ -534,14 +579,8 @@
 
     <!-- TAB 2: Keyboard Shortcuts -->
     <div class="shortcuts-container" *ngIf="activeHelpTab === 'shortcuts'">
-      <div class="shortcuts-search-wrapper">
-        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
-          <circle cx="11" cy="11" r="8" />
-          <line x1="21" y1="21" x2="16.65" y2="16.65" />
-        </svg>
-        <input class="shortcut-search-input" [(ngModel)]="shortcutSearchTerm" placeholder="Search shortcuts..." />
-        <button class="clear-search-btn" *ngIf="shortcutSearchTerm" (click)="shortcutSearchTerm = ''">✕</button>
-      </div>
+      <app-studio-search-input [(value)]="shortcutSearchTerm" placeholder="Search shortcuts...">
+      </app-studio-search-input>
 
       <div class="shortcut-list scrollable">
         <div class="shortcut-group" *ngFor="let cat of shortcutCategories">
@@ -586,6 +625,46 @@
           </div>
 
           <div class="shortcut-item static-shortcut">
+            <span class="shortcut-label">Jump to Open Tab 1–9</span>
+            <div class="shortcut-editor"><kbd class="keys-display">Ctrl + 1–9</kbd></div>
+          </div>
+
+          <div class="shortcut-item static-shortcut">
+            <span class="shortcut-label">Cycle Previous Tab</span>
+            <div class="shortcut-editor"><kbd class="keys-display">Ctrl + Shift + Space</kbd></div>
+          </div>
+
+          <div class="shortcut-item static-shortcut">
+            <span class="shortcut-label">Match Case / Whole Word (Find)</span>
+            <div class="shortcut-editor"><kbd class="keys-display">Alt + C / Alt + W</kbd></div>
+          </div>
+
+          <div class="shortcut-item static-shortcut">
+            <span class="shortcut-label">Previous Match / Replace All (Find)</span>
+            <div class="shortcut-editor"><kbd class="keys-display">Shift+Enter / Ctrl+Enter</kbd></div>
+          </div>
+
+          <div class="shortcut-item static-shortcut">
+            <span class="shortcut-label">Archive Note (Workspace Notes)</span>
+            <div class="shortcut-editor"><kbd class="keys-display">Del / Ctrl + D</kbd></div>
+          </div>
+
+          <div class="shortcut-item static-shortcut">
+            <span class="shortcut-label">Create Checkpoint (Version History)</span>
+            <div class="shortcut-editor"><kbd class="keys-display">C</kbd></div>
+          </div>
+
+          <div class="shortcut-item static-shortcut">
+            <span class="shortcut-label">Rename Label (Version History)</span>
+            <div class="shortcut-editor"><kbd class="keys-display">E</kbd></div>
+          </div>
+
+          <div class="shortcut-item static-shortcut">
+            <span class="shortcut-label">Delete Snapshot (Version History)</span>
+            <div class="shortcut-editor"><kbd class="keys-display">Del / Backspace</kbd></div>
+          </div>
+
+          <div class="shortcut-item static-shortcut">
             <span class="shortcut-label">View Diff (Version History)</span>
             <div class="shortcut-editor"><kbd class="keys-display">D</kbd></div>
           </div>
@@ -615,19 +694,179 @@
 </div>
 
 <!-- Bin Modal (History & Trash) -->
-<div class="help-overlay" *ngIf="showBin" (click)="showBin = false">
-  <div class="help-content bin-modal-content" (click)="$event.stopPropagation()">
-    <div class="modal-header">
-      <div class="modal-title-group">
-        <span class="modal-title">History</span>
-        <span class="modal-subtitle">{{ binItems.length }} archived item{{ binItems.length === 1 ? '' : 's' }}</span>
+<app-studio-modal [open]="showBin" title="History"
+  [subtitle]="binItems.length + ' archived item' + (binItems.length === 1 ? '' : 's')"
+  modalClass="bin-modal-content" (closed)="showBin = false">
+  <button modal-header-actions class="ghost-action-btn danger-text" *ngIf="binItems.length > 0 && !isConfirmingClearAll"
+    (click)="isConfirmingClearAll = true" title="Clear all history (Ctrl+Shift+C)">
+    Clear all
+  </button>
+
+  <!-- Bulk Clear Confirmation Banner -->
+  <div class="inline-confirm-banner danger" *ngIf="isConfirmingClearAll">
+    <div class="confirm-banner-text">
+      <strong>Clear all history?</strong>
+      <span>Permanently delete all {{ binItems.length }} items.</span>
+    </div>
+    <div class="confirm-banner-actions">
+      <button class="studio-btn danger-sm" (click)="clearBin()">Confirm</button>
+      <button class="studio-btn secondary-sm" (click)="isConfirmingClearAll = false">Cancel</button>
+    </div>
+  </div>
+
+  <app-studio-search-input #binSearchInput *ngIf="binItems.length > 0" wrapperClass="modal-filter-bar"
+    [(value)]="binSearchTerm" placeholder="Filter archived notes...">
+  </app-studio-search-input>
+
+  <div class="modal-body scrollable" *ngIf="filteredBinItems.length > 0">
+    <div class="bin-item" *ngFor="let item of filteredBinItems" (click)="selectedBinItemId = { id: item.id, type: item.type }"
+      [class.selected]="selectedBinItemId?.id === item.id && selectedBinItemId?.type === item.type">
+      <span class="bin-text">{{ item.content }}</span>
+
+      <div class="bin-item-meta">
+        <span class="bin-date">{{ formatDate(item.timestamp) }}</span>
+        <div class="bin-item-actions">
+          <button class="bin-action-btn restore" (click)="restoreItem(item); $event.stopPropagation()" title="Restore Note (Ctrl+R)">
+            Restore
+          </button>
+          <button class="bin-action-btn delete" (click)="permanentDeleteItem(item); $event.stopPropagation()" title="Delete Forever (Ctrl+D)">
+            ✕
+          </button>
+        </div>
       </div>
-      <div class="modal-header-actions">
-        <button class="ghost-action-btn danger-text" *ngIf="binItems.length > 0 && !isConfirmingClearAll"
-          (click)="isConfirmingClearAll = true" title="Clear all history (Ctrl+Shift+C)">
-          Clear all
+
+      <!-- Individual Restoration Overlay -->
+      <div class="inline-row-overlay" *ngIf="isConfirmingRestoreId?.id === item.id && isConfirmingRestoreId?.type === item.type">
+        <span>Restore note?</span>
+        <div class="inline-row-buttons">
+          <button class="studio-btn primary-xs" (click)="restoreItem(item); isConfirmingRestoreId = null; $event.stopPropagation()">Restore</button>
+          <button class="studio-btn secondary-xs" (click)="isConfirmingRestoreId = null; $event.stopPropagation()">Cancel</button>
+        </div>
+      </div>
+
+      <!-- Individual Permanent Deletion Overlay -->
+      <div class="inline-row-overlay danger" *ngIf="isConfirmingBinDeleteId?.id === item.id && isConfirmingBinDeleteId?.type === item.type">
+        <span>Delete forever?</span>
+        <div class="inline-row-buttons">
+          <button class="studio-btn danger-xs" (click)="permanentDeleteItem(item); isConfirmingBinDeleteId = null; $event.stopPropagation()">Delete</button>
+          <button class="studio-btn secondary-xs" (click)="isConfirmingBinDeleteId = null; $event.stopPropagation()">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="empty-state" *ngIf="binItems.length === 0">
+    <p class="empty-title">History is clean</p>
+    <span class="empty-subtitle">Deleted notes will appear here.</span>
+  </div>
+</app-studio-modal>
+
+<!-- Document Drawer Modal (All Workspace Notes) -->
+<app-studio-modal [open]="showDrawer" title="All Workspace Notes"
+  [subtitle]="allNonDeletedPads.length + ' note' + (allNonDeletedPads.length === 1 ? '' : 's')"
+  modalClass="doc-modal-content" (closed)="showDrawer = false">
+  <app-studio-search-input #drawerSearchInput *ngIf="allNonDeletedPads.length > 0" wrapperClass="modal-filter-bar"
+    [(value)]="drawerSearchTerm" (valueChange)="focusedDrawerIndex = 0" placeholder="Search workspace notes...">
+  </app-studio-search-input>
+
+  <div class="modal-body scrollable" *ngIf="filteredDrawerPads.length > 0">
+    <div class="doc-item" *ngFor="let item of filteredDrawerPads; let i = index"
+      [class.focused]="focusedDrawerIndex === i"
+      (mouseenter)="focusedDrawerIndex = i"
+      (click)="reopenPadFromDrawer(item.id)">
+      <div class="doc-item-left">
+        <span class="doc-status-dot" [class.active]="item.is_open"></span>
+        <div class="doc-item-info">
+          <span class="doc-item-title">{{ getPadTabTitle(item) }}</span>
+          <span class="doc-item-meta">{{ formatDate(item.updated_at) }}</span>
+        </div>
+      </div>
+      <div class="doc-item-right">
+        <span class="doc-pill" *ngIf="item.is_open">Open Tab</span>
+        <button class="doc-delete-btn" (click)="deletePad(item.id, $event)" title="Move to History / Bin (Del)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13">
+            <polyline points="3 6 5 6 21 6" />
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            <path d="M10 11v6" />
+            <path d="M14 11v6" />
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+          </svg>
         </button>
-        <button class="modal-close-btn" (click)="showBin = false" title="Close (Esc)">
+      </div>
+    </div>
+  </div>
+
+  <div class="empty-state" *ngIf="filteredDrawerPads.length === 0">
+    <p class="empty-title">{{ drawerSearchTerm ? 'No matching notes' : 'No notes found' }}</p>
+    <span class="empty-subtitle">{{ drawerSearchTerm ? 'Try a different search term.' : 'Your workspace currently has no active notes.' }}</span>
+  </div>
+</app-studio-modal>
+
+<!-- Font Settings Modal -->
+<app-studio-modal [open]="showFontSettings" title="Typography & Font" subtitle="Choose editor typeface"
+  modalClass="font-modal-content" (closed)="showFontSettings = false">
+  <div class="modal-body scrollable">
+    <div class="font-list-group">
+      <div class="font-item" *ngFor="let font of availableFonts; let i = index"
+        (click)="setFont(font.name); showFontSettings = false"
+        [class.selected]="selectedFont === font.name"
+        [class.focused]="focusedFontIndex === i">
+        <span class="font-item-name" [style.font-family]="font.family">{{ font.name }}</span>
+        <div class="font-item-actions">
+          <svg class="font-check-icon" *ngIf="selectedFont === font.name" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="14" height="14">
+            <polyline points="20 6 9 17 4 12" />
+          </svg>
+          <button class="font-delete-btn" *ngIf="font.isCustom" (click)="deleteCustomFont(font.name, $event)"
+            title="Remove custom font">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="upload-font-row" (click)="uploadFont()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13">
+        <line x1="12" y1="5" x2="12" y2="19" />
+        <line x1="5" y1="12" x2="19" y2="12" />
+      </svg>
+      <span>Upload custom font (.ttf, .otf, .woff2)...</span>
+    </div>
+  </div>
+</app-studio-modal>
+
+<!-- Reset Shortcuts Confirmation Modal -->
+<app-studio-dialog [open]="isConfirmingResetShortcuts" variant="revert" [zIndex]="2100"
+  title="Reset Keybindings" description="Revert all customized shortcuts back to factory default?"
+  (closed)="isConfirmingResetShortcuts = false">
+  <button class="studio-btn secondary" (click)="isConfirmingResetShortcuts = false">Cancel</button>
+  <button class="studio-btn danger" (click)="confirmResetAllShortcuts()">Reset</button>
+</app-studio-dialog>
+
+<!-- Shortcut Conflict Modal -->
+<app-studio-dialog [open]="!!shortcutConflictMessage" variant="info" [zIndex]="2200"
+  title="Shortcut in Use" [description]="shortcutConflictMessage || ''"
+  (closed)="shortcutConflictMessage = null">
+  <button class="studio-btn primary" (click)="shortcutConflictMessage = null">Got it</button>
+</app-studio-dialog>
+
+<!-- Vim Configuration Modal -->
+<div class="help-overlay" *ngIf="showVimConfig" (click)="closeVimConfig()">
+  <div class="help-content vim-modal-content" (click)="$event.stopPropagation()">
+    <div class="modal-header help-nav-header">
+      <div class="help-tabs">
+        <button class="help-tab-btn" [class.active]="activeVimConfigTab === 'settings'" (click)="activeVimConfigTab = 'settings'">
+          Vim Settings
+        </button>
+        <button class="help-tab-btn" [class.active]="activeVimConfigTab === 'reference'" (click)="activeVimConfigTab = 'reference'">
+          Motions &amp; Ex
+        </button>
+      </div>
+
+      <div class="modal-header-actions">
+        <button class="modal-close-btn" (click)="closeVimConfig()" title="Close (Esc)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13">
             <line x1="18" y1="6" x2="6" y2="18" />
             <line x1="6" y1="6" x2="18" y2="18" />
@@ -636,189 +875,191 @@
       </div>
     </div>
 
-    <!-- Bulk Clear Confirmation Banner -->
-    <div class="inline-confirm-banner danger" *ngIf="isConfirmingClearAll">
-      <div class="confirm-banner-text">
-        <strong>Clear all history?</strong>
-        <span>Permanently delete all {{ binItems.length }} items.</span>
-      </div>
-      <div class="confirm-banner-actions">
-        <button class="studio-btn danger-sm" (click)="clearBin()">Confirm</button>
-        <button class="studio-btn secondary-sm" (click)="isConfirmingClearAll = false">Cancel</button>
-      </div>
-    </div>
+    <!-- TAB 1: Vim Settings -->
+    <div class="modal-body scrollable vim-config-body" *ngIf="activeVimConfigTab === 'settings'">
+      <div class="settings-group">
+        <div class="settings-group-title">Core</div>
+        <div class="settings-card">
+          <app-studio-toggle-row label="Enable Vim Mode" description="Modal navigation &amp; editing (Alt + Shift + V)"
+            [checked]="vimConfig.enabled" (toggled)="toggleVimMode()">
+          </app-studio-toggle-row>
 
-    <div class="modal-body scrollable" *ngIf="binItems.length > 0">
-      <div class="bin-item" *ngFor="let item of binItems" (click)="selectedBinItemId = { id: item.id, type: item.type }"
-        [class.selected]="selectedBinItemId?.id === item.id && selectedBinItemId?.type === item.type">
-        <span class="bin-text" [innerHTML]="formatContent(item.content)"></span>
+          <app-studio-toggle-row label="Relative Line Numbers" description="Show line distances from cursor for fast jumps"
+            [checked]="vimConfig.relativeLineNumbers" (toggled)="toggleRelativeLineNumbers()">
+          </app-studio-toggle-row>
 
-        <div class="bin-item-meta">
-          <span class="bin-date">{{ formatDate(item.timestamp) }}</span>
-          <div class="bin-item-actions">
-            <button class="bin-action-btn restore" (click)="restoreItem(item); $event.stopPropagation()" title="Restore Note (Ctrl+R)">
-              Restore
-            </button>
-            <button class="bin-action-btn delete" (click)="permanentDeleteItem(item); $event.stopPropagation()" title="Delete Forever (Ctrl+D)">
-              ✕
-            </button>
-          </div>
+          <app-studio-toggle-row label="Start in Insert Mode" description="Begin typing immediately when opening a note"
+            [checked]="vimConfig.startInInsertMode" (toggled)="toggleVimStartInInsertMode()">
+          </app-studio-toggle-row>
         </div>
+      </div>
 
-        <!-- Individual Restoration Overlay -->
-        <div class="inline-row-overlay" *ngIf="isConfirmingRestoreId?.id === item.id && isConfirmingRestoreId?.type === item.type">
-          <span>Restore note?</span>
-          <div class="inline-row-buttons">
-            <button class="studio-btn primary-xs" (click)="restoreItem(item); isConfirmingRestoreId = null; $event.stopPropagation()">Restore</button>
-            <button class="studio-btn secondary-xs" (click)="isConfirmingRestoreId = null; $event.stopPropagation()">Cancel</button>
-          </div>
-        </div>
-
-        <!-- Individual Permanent Deletion Overlay -->
-        <div class="inline-row-overlay danger" *ngIf="isConfirmingBinDeleteId?.id === item.id && isConfirmingBinDeleteId?.type === item.type">
-          <span>Delete forever?</span>
-          <div class="inline-row-buttons">
-            <button class="studio-btn danger-xs" (click)="permanentDeleteItem(item); isConfirmingBinDeleteId = null; $event.stopPropagation()">Delete</button>
-            <button class="studio-btn secondary-xs" (click)="isConfirmingBinDeleteId = null; $event.stopPropagation()">Cancel</button>
+      <div class="settings-group">
+        <div class="settings-group-title">Keybindings</div>
+        <div class="settings-card">
+          <div class="settings-row no-click">
+            <div class="settings-row-main">
+              <span class="settings-row-label">Insert Mode Escape</span>
+              <span class="settings-row-desc">Quickly return to Normal mode</span>
+            </div>
+            <div class="vim-segment-group">
+              <button class="vim-segment-btn" [class.active]="vimConfig.escapeKey === 'esc'" (click)="setVimEscapeKey('esc')">Esc</button>
+              <button class="vim-segment-btn" [class.active]="vimConfig.escapeKey === 'jk'" (click)="setVimEscapeKey('jk')">jk</button>
+              <button class="vim-segment-btn" [class.active]="vimConfig.escapeKey === 'jj'" (click)="setVimEscapeKey('jj')">jj</button>
+            </div>
           </div>
         </div>
       </div>
     </div>
 
-    <div class="empty-state" *ngIf="binItems.length === 0">
-      <p class="empty-title">History is clean</p>
-      <span class="empty-subtitle">Deleted notes will appear here.</span>
+    <!-- TAB 2: Motions & Ex Reference -->
+    <div class="modal-body scrollable vim-ref-body" *ngIf="activeVimConfigTab === 'reference'">
+      <div class="shortcut-group">
+        <div class="shortcut-group-title">Navigation</div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Move Left / Down / Up / Right</span>
+          <div class="shortcut-editor"><kbd class="keys-display">h / j / k / l</kbd></div>
+        </div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Next / Previous / End of Word</span>
+          <div class="shortcut-editor"><kbd class="keys-display">w / b / e</kbd></div>
+        </div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Line Start / End</span>
+          <div class="shortcut-editor"><kbd class="keys-display">0 / $</kbd></div>
+        </div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Top / Bottom of File</span>
+          <div class="shortcut-editor"><kbd class="keys-display">gg / G</kbd></div>
+        </div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Search Forward / Next / Prev</span>
+          <div class="shortcut-editor"><kbd class="keys-display">/ / n / N</kbd></div>
+        </div>
+      </div>
+
+      <div class="shortcut-group">
+        <div class="shortcut-group-title">Edit, Delete &amp; Copy</div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Insert / Append / Open Line</span>
+          <div class="shortcut-editor"><kbd class="keys-display">i / a / o</kbd></div>
+        </div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Delete Line / Word / Inner Word</span>
+          <div class="shortcut-editor"><kbd class="keys-display">dd / dw / diw</kbd></div>
+        </div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Change Inner Word / Quotes</span>
+          <div class="shortcut-editor"><kbd class="keys-display">ciw / ci"</kbd></div>
+        </div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Yank (Copy) Line / Paste</span>
+          <div class="shortcut-editor"><kbd class="keys-display">yy / p</kbd></div>
+        </div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Visual / Line / Block Mode</span>
+          <div class="shortcut-editor"><kbd class="keys-display">v / V / Ctrl+V</kbd></div>
+        </div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Undo / Redo</span>
+          <div class="shortcut-editor"><kbd class="keys-display">u / Ctrl+R</kbd></div>
+        </div>
+      </div>
+
+      <div class="shortcut-group">
+        <div class="shortcut-group-title">Bilet Ex Commands</div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Save Current Note to Disk</span>
+          <div class="shortcut-editor"><kbd class="keys-display">:w</kbd></div>
+        </div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Close Current Tab</span>
+          <div class="shortcut-editor"><kbd class="keys-display">:q</kbd></div>
+        </div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Save and Close Tab</span>
+          <div class="shortcut-editor"><kbd class="keys-display">:wq</kbd></div>
+        </div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">New Note Tab</span>
+          <div class="shortcut-editor"><kbd class="keys-display">:new</kbd></div>
+        </div>
+        <div class="shortcut-item static-shortcut">
+          <span class="shortcut-label">Next Open Tab</span>
+          <div class="shortcut-editor"><kbd class="keys-display">:bn</kbd></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-footer">
+      <span class="version-text">Press Tab to switch tabs · Esc to close</span>
     </div>
   </div>
 </div>
 
-<!-- Document Drawer Modal (All Workspace Notes) -->
-<div class="help-overlay" *ngIf="showDrawer" (click)="showDrawer = false">
-  <div class="help-content doc-modal-content" (click)="$event.stopPropagation()">
-    <div class="modal-header">
-      <div class="modal-title-group">
-        <span class="modal-title">All Workspace Notes</span>
-        <span class="modal-subtitle">{{ allNonDeletedPads.length }} note{{ allNonDeletedPads.length === 1 ? '' : 's' }}</span>
-      </div>
-      <button class="modal-close-btn" (click)="showDrawer = false" title="Close (Esc)">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13">
-          <line x1="18" y1="6" x2="6" y2="18" />
-          <line x1="6" y1="6" x2="18" y2="18" />
-        </svg>
+<!-- In-App JSON Config Editor Modal -->
+<app-studio-modal [open]="showConfigEditor" title="config.json" subtitle="Full customization · live reload enabled"
+  modalClass="config-modal-content" (closed)="closeConfigEditor()">
+  <div class="config-path-bar">
+    <span class="config-path-text" [title]="configFilePath">{{ configFilePath || 'config.json' }}</span>
+    <div class="config-path-actions">
+      <button class="config-mini-btn" (click)="formatConfigEditor()" title="Format JSON (Alt+Shift+F)">Format</button>
+      <button class="config-mini-btn" (click)="reloadConfigFromDisk()" title="Reload from disk">Reload</button>
+      <button class="config-mini-btn" *ngIf="configFilePath" (click)="openConfigExternally()" title="Open in external editor">Open File</button>
+    </div>
+  </div>
+
+  <div class="config-error-banner" *ngIf="configEditorError">
+    {{ configEditorError }}
+  </div>
+
+  <div #configEditorContainer class="config-editor-host"></div>
+
+  <div class="config-modal-footer">
+    <div class="config-footer-left">
+      <button class="studio-btn secondary-sm" (click)="resetConfigToDefaults()">
+        {{ isConfirmingResetConfig ? 'Confirm Reset?' : 'Reset Defaults' }}
       </button>
+      <span class="config-status-hint">Ctrl+S to apply · null uses default theme</span>
     </div>
-
-    <div class="modal-body scrollable" *ngIf="allNonDeletedPads.length > 0">
-      <div class="doc-item" *ngFor="let item of allNonDeletedPads" (click)="reopenPadFromDrawer(item.id)">
-        <div class="doc-item-left">
-          <span class="doc-status-dot" [class.active]="item.is_open"></span>
-          <div class="doc-item-info">
-            <span class="doc-item-title">{{ getPadTabTitle(item) }}</span>
-            <span class="doc-item-meta">{{ formatDate(item.updated_at) }}</span>
-          </div>
-        </div>
-        <div class="doc-item-right">
-          <span class="doc-pill" *ngIf="item.is_open">Open Tab</span>
-        </div>
-      </div>
-    </div>
-
-    <div class="empty-state" *ngIf="allNonDeletedPads.length === 0">
-      <p class="empty-title">No notes found</p>
-      <span class="empty-subtitle">Your workspace currently has no active notes.</span>
+    <div class="config-footer-right">
+      <button class="studio-btn secondary-sm" (click)="closeConfigEditor()">Close</button>
+      <button class="studio-btn primary-xs" (click)="saveConfigFromEditor()" [disabled]="!!configEditorError">Apply &amp; Save</button>
     </div>
   </div>
-</div>
+</app-studio-modal>
 
-<!-- Font Settings Modal -->
-<div class="help-overlay" *ngIf="showFontSettings" (click)="showFontSettings = false">
-  <div class="help-content font-modal-content" (click)="$event.stopPropagation()">
-    <div class="modal-header">
-      <div class="modal-title-group">
-        <span class="modal-title">Typography & Font</span>
-        <span class="modal-subtitle">Choose editor typeface</span>
-      </div>
-      <button class="modal-close-btn" (click)="showFontSettings = false" title="Close (Esc)">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13">
-          <line x1="18" y1="6" x2="6" y2="18" />
-          <line x1="6" y1="6" x2="18" y2="18" />
-        </svg>
-      </button>
-    </div>
+<!-- Command Palette Modal (Ctrl+K) -->
+<app-studio-modal [open]="showCommandPalette" [showHeader]="false" modalClass="palette-modal-content"
+  (closed)="closeCommandPalette()">
+  <app-studio-search-input #paletteSearchInput wrapperClass="palette-search-bar"
+    [(value)]="paletteSearchTerm" (valueChange)="focusedPaletteIndex = 0"
+    placeholder="Run command, template, snippet, or plugin...">
+  </app-studio-search-input>
 
-    <div class="modal-body scrollable">
-      <div class="font-list-group">
-        <div class="font-item" *ngFor="let font of availableFonts; let i = index"
-          (click)="setFont(font.name); showFontSettings = false"
-          [class.selected]="selectedFont === font.name"
-          [class.focused]="focusedFontIndex === i">
-          <span class="font-item-name" [style.font-family]="font.family">{{ font.name }}</span>
-          <div class="font-item-actions">
-            <svg class="font-check-icon" *ngIf="selectedFont === font.name" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="14" height="14">
-              <polyline points="20 6 9 17 4 12" />
-            </svg>
-            <button class="font-delete-btn" *ngIf="font.isCustom" (click)="deleteCustomFont(font.name, $event)"
-              title="Remove custom font">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-            </button>
-          </div>
-        </div>
+  <div class="modal-body scrollable palette-list" *ngIf="filteredPaletteCommands.length > 0">
+    <div class="doc-item palette-item" *ngFor="let cmd of filteredPaletteCommands; let i = index"
+      [class.focused]="focusedPaletteIndex === i"
+      (mouseenter)="focusedPaletteIndex = i"
+      (click)="runPaletteCommand(cmd)">
+      <div class="palette-item-left">
+        <span class="palette-cat">{{ cmd.category }}</span>
+        <span class="doc-item-title">{{ cmd.label }}</span>
       </div>
-
-      <div class="upload-font-row" (click)="uploadFont()">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13">
-          <line x1="12" y1="5" x2="12" y2="19" />
-          <line x1="5" y1="12" x2="19" y2="12" />
-        </svg>
-        <span>Upload custom font (.ttf, .otf)...</span>
-      </div>
+      <kbd class="keys-display" *ngIf="cmd.hint">{{ cmd.hint }}</kbd>
     </div>
   </div>
-</div>
 
-<!-- Reset Shortcuts Confirmation Modal -->
-<div class="help-overlay save-prompt-overlay" *ngIf="isConfirmingResetShortcuts"
-  (click)="isConfirmingResetShortcuts = false" style="z-index: 2100;">
-  <div class="help-content prompt-modal-box" (click)="$event.stopPropagation()">
-    <div class="prompt-icon-wrapper revert">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
-        <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-        <path d="M3 3v5h5" />
-      </svg>
-    </div>
-    <div class="prompt-text-group">
-      <h3 class="prompt-title">Reset Keybindings</h3>
-      <p class="prompt-desc">Revert all customized shortcuts back to factory default?</p>
-    </div>
-    <div class="prompt-actions-row">
-      <button class="studio-btn secondary" (click)="isConfirmingResetShortcuts = false">Cancel</button>
-      <button class="studio-btn danger" (click)="confirmResetAllShortcuts()">Reset</button>
-    </div>
+  <div class="empty-state" *ngIf="filteredPaletteCommands.length === 0">
+    <p class="empty-title">No matching commands</p>
+    <span class="empty-subtitle">Add custom commands, templates, snippets, or plugins via config.json.</span>
   </div>
-</div>
+</app-studio-modal>
 
-<!-- Shortcut Conflict Modal -->
-<div class="help-overlay save-prompt-overlay" *ngIf="shortcutConflictMessage" (click)="shortcutConflictMessage = null"
-  style="z-index: 2200;">
-  <div class="help-content prompt-modal-box" (click)="$event.stopPropagation()">
-    <div class="prompt-icon-wrapper info">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
-        <circle cx="12" cy="12" r="10" />
-        <line x1="12" y1="16" x2="12" y2="12" />
-        <line x1="12" y1="8" x2="12.01" y2="8" />
-      </svg>
-    </div>
-    <div class="prompt-text-group">
-      <h3 class="prompt-title">Shortcut in Use</h3>
-      <p class="prompt-desc">{{ shortcutConflictMessage }}</p>
-    </div>
-    <div class="prompt-actions-row">
-      <button class="studio-btn primary" (click)="shortcutConflictMessage = null">Got it</button>
-    </div>
-  </div>
+<!-- Monochromatic In-App Toast -->
+<div class="studio-toast" *ngIf="toastMessage" [class.error]="toastType === 'error'" [class.success]="toastType === 'success'" (click)="toastMessage = null">
+  <span class="studio-toast-dot"></span>
+  <span>{{ toastMessage }}</span>
 </div>
 
 

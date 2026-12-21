@@ -6,14 +6,30 @@ import {
   AfterViewChecked,
   OnInit,
   OnDestroy,
-  Pipe,
-  PipeTransform,
+  ViewEncapsulation,
 } from "@angular/core";
 import { CommonModule } from "@angular/common";
-import { RouterOutlet } from "@angular/router";
 import { FormsModule } from "@angular/forms";
 import { TauriService } from "./services/tauri.service";
-import { Pad, PadVersion, AuthStatus, AppShortcut, BinItem } from "./models/app.models";
+import { ConfigService } from "./services/config.service";
+import { IntegrationsService, PaletteCommand } from "./services/integrations.service";
+import { Pad, PadVersion, AuthStatus, AppShortcut, BinItem, VimConfig } from "./models/app.models";
+import { BiletConfig, ThemeColorOverrides, UserShellCommand } from "./models/config.models";
+import { StudioModalComponent } from "./components/studio-modal.component";
+import { StudioDialogComponent } from "./components/studio-dialog.component";
+import { StudioToggleRowComponent } from "./components/studio-toggle-row.component";
+import { StudioSearchInputComponent } from "./components/studio-search-input.component";
+import {
+  computeLineDiff,
+  extractFirstLineTitle,
+  formatSqliteDate,
+  formatTimeAgo,
+  getFileBasename,
+  scrollElementIntoView,
+  stripHtmlToPlainText,
+} from "./utils/editor.utils";
+import { vim, Vim, getCM } from "@replit/codemirror-vim";
+import { json } from "@codemirror/lang-json";
 
 import { EditorState, Compartment, EditorSelection } from "@codemirror/state";
 import {
@@ -42,33 +58,27 @@ import {
 import { markdown } from "@codemirror/lang-markdown";
 import { oneDark } from "@codemirror/theme-one-dark";
 
-@Pipe({
-  name: "formatContent",
-  standalone: true,
-  pure: true,
-})
-export class FormatContentPipe implements PipeTransform {
-  transform(content: string): string {
-    if (!content) return "";
-    let result = content;
-    result = result.replace(/\*\*(.*?)\*\*/g, "<b>$1</b>");
-    result = result.replace(/\*(.*?)\*/g, "<i>$1</i>");
-    if (!result.includes("<br>") && !result.includes("<div>")) {
-      result = result.replace(/\n/g, "<br>");
-    }
-    return result;
-  }
-}
-
 @Component({
   selector: "app-root",
   standalone: true,
-  imports: [CommonModule, FormsModule, FormatContentPipe],
+  imports: [
+    CommonModule,
+    FormsModule,
+    StudioModalComponent,
+    StudioDialogComponent,
+    StudioToggleRowComponent,
+    StudioSearchInputComponent,
+  ],
+  encapsulation: ViewEncapsulation.None,
   templateUrl: "./app.component.html",
   styleUrl: "./app.component.css",
 })
 export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
-  constructor(private tauri: TauriService) { }
+  constructor(
+    private tauri: TauriService,
+    private configService: ConfigService,
+    public integrations: IntegrationsService
+  ) { }
   autoStartEnabled = false;
   showHelp = false;
   activeHelpTab: 'guide' | 'shortcuts' = 'guide';
@@ -89,12 +99,54 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
   isConfirmingClearAll = false;
   @ViewChild("searchInput") searchInput?: ElementRef;
   @ViewChild("cmEditorContainer") cmEditorContainer?: ElementRef<HTMLDivElement>;
+  @ViewChild("drawerSearchInput") drawerSearchInput?: StudioSearchInputComponent;
+  @ViewChild("binSearchInput") binSearchInput?: StudioSearchInputComponent;
+  @ViewChild("configEditorContainer") configEditorContainer?: ElementRef<HTMLDivElement>;
+  @ViewChild("paletteSearchInput") paletteSearchInput?: StudioSearchInputComponent;
   private searchNeedsFocus = false;
+  private ctrlPKeydownListener?: (e: KeyboardEvent) => void;
+  private unlistenConfigChanged?: () => void;
+  private unlistenBiletUri?: () => void;
+  private configEditorView?: EditorView;
+  private appliedCustomVimMaps: { ctx: string; lhs: string }[] = [];
+
+  // Command Palette
+  showCommandPalette = false;
+  paletteSearchTerm = '';
+  focusedPaletteIndex = 0;
+
+  // Unified JSON Configuration
+  appConfig: BiletConfig = this.configService.cloneDefaults();
+  showConfigEditor = false;
+  configEditorError: string | null = null;
+  configFilePath = '';
+  isConfirmingResetConfig = false;
+
+  // In-app Toast Notification
+  toastMessage: string | null = null;
+  toastType: 'info' | 'success' | 'error' = 'info';
+  private toastTimer: any = null;
+
+  // Modal Search Filters
+  drawerSearchTerm = '';
+  binSearchTerm = '';
   private cmEditorView?: EditorView;
   private cmThemeCompartment = new Compartment();
   private cmWrapCompartment = new Compartment();
   private cmFontCompartment = new Compartment();
+  private cmVimCompartment = new Compartment();
+  private cmLineNumbersCompartment = new Compartment();
+  private cmTabSizeCompartment = new Compartment();
+  private cmActiveLineCompartment = new Compartment();
+  private cmPlaceholderCompartment = new Compartment();
   private isUpdatingEditorFromApp = false;
+  private vimExRegistered = false;
+
+  // Vim Mode State & Configuration
+  vimConfig: VimConfig = this.loadVimConfig();
+  vimModeLabel: 'NORMAL' | 'INSERT' | 'VISUAL' | 'V-LINE' | 'V-BLOCK' | 'REPLACE' = 'NORMAL';
+  showVimConfig = false;
+  activeVimConfigTab: 'settings' | 'reference' = 'settings';
   isConfirmingPadCloseId: number | null = null;
   isConfirmingClearVersions = false;
   appDataDirPath = '';
@@ -163,12 +215,14 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
   authStatus: AuthStatus = "Unlocked";
   errorMessage = "";
   isDarkMode = false;
-  appVersion = "1.4.0";
+  appVersion = "1.5.0";
   isSticky = localStorage.getItem('isSticky') === 'true';
 
   async toggleStickyMode() {
     this.isSticky = !this.isSticky;
     localStorage.setItem('isSticky', String(this.isSticky));
+    this.appConfig.window.alwaysOnTop = this.isSticky;
+    this.persistConfigSilently();
     try {
       await this.tauri.setAlwaysOnTop(this.isSticky);
     } catch (e) {
@@ -253,12 +307,20 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
   // Customizable Keyboard Shortcuts
   shortcuts: AppShortcut[] = [
     { id: 'app.workspace_notes', label: 'All Workspace Notes', category: 'Global Navigation', defaultKeyStr: 'Ctrl + O', currentKeyStr: 'Ctrl + O' },
+    { id: 'app.command_palette', label: 'Command Palette', category: 'Global Navigation', defaultKeyStr: 'Ctrl + K', currentKeyStr: 'Ctrl + K' },
     { id: 'app.search', label: 'Global Search', category: 'Global Navigation', defaultKeyStr: 'Ctrl + F', currentKeyStr: 'Ctrl + F' },
     { id: 'app.history', label: 'History / Bin', category: 'Global Navigation', defaultKeyStr: 'Ctrl + Shift + B', currentKeyStr: 'Ctrl + Shift + B' },
+    { id: 'app.settings', label: 'Settings Drawer', category: 'Global Navigation', defaultKeyStr: 'Ctrl + ,', currentKeyStr: 'Ctrl + ,' },
+    { id: 'app.open_config', label: 'Edit config.json', category: 'Global Navigation', defaultKeyStr: 'Ctrl + Shift + ,', currentKeyStr: 'Ctrl + Shift + ,' },
     { id: 'app.help', label: 'Keyboard Shortcuts', category: 'Global Navigation', defaultKeyStr: 'Ctrl + H', currentKeyStr: 'Ctrl + H' },
     { id: 'app.toggle_sticky', label: 'Toggle Always on Top', category: 'Global Navigation', defaultKeyStr: 'Alt + Shift + P', currentKeyStr: 'Alt + Shift + P' },
+    { id: 'app.toggle_theme', label: 'Toggle Dark / Light Theme', category: 'Global Navigation', defaultKeyStr: 'Ctrl + Shift + L', currentKeyStr: 'Ctrl + Shift + L' },
+    { id: 'app.font_picker', label: 'Typography & Font Picker', category: 'Global Navigation', defaultKeyStr: 'Alt + F', currentKeyStr: 'Alt + F' },
+    { id: 'app.vim_config', label: 'Vim Configuration', category: 'Global Navigation', defaultKeyStr: 'Alt + V', currentKeyStr: 'Alt + V' },
+    { id: 'app.maximize', label: 'Maximize / Restore Window', category: 'Global Navigation', defaultKeyStr: 'F11', currentKeyStr: 'F11' },
 
     { id: 'notepad.new_tab', label: 'New Tab', category: 'Notepad', defaultKeyStr: 'Ctrl + N', currentKeyStr: 'Ctrl + N' },
+    { id: 'notepad.open_file', label: 'Open Local File', category: 'Notepad', defaultKeyStr: 'Ctrl + Shift + O', currentKeyStr: 'Ctrl + Shift + O' },
     { id: 'notepad.save', label: 'Save Tab', category: 'Notepad', defaultKeyStr: 'Ctrl + S', currentKeyStr: 'Ctrl + S' },
     { id: 'notepad.cycle_tabs', label: 'Cycle Tabs', category: 'Notepad', defaultKeyStr: 'Ctrl + Space', currentKeyStr: 'Ctrl + Space' },
     { id: 'notepad.delete_tab', label: 'Delete Tab', category: 'Notepad', defaultKeyStr: 'Ctrl + Shift + D', currentKeyStr: 'Ctrl + Shift + D' },
@@ -267,7 +329,15 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     { id: 'notepad.italic', label: 'Italic', category: 'Notepad', defaultKeyStr: 'Ctrl + I', currentKeyStr: 'Ctrl + I' },
     { id: 'notepad.underline', label: 'Underline', category: 'Notepad', defaultKeyStr: 'Ctrl + U', currentKeyStr: 'Ctrl + U' },
     { id: 'notepad.dup_line', label: 'Duplicate Line', category: 'Notepad', defaultKeyStr: 'Alt + Shift + Up', currentKeyStr: 'Alt + Shift + Up' },
-    { id: 'notepad.move_line', label: 'Move Line', category: 'Notepad', defaultKeyStr: 'Alt + Up', currentKeyStr: 'Alt + Up' }
+    { id: 'notepad.move_line', label: 'Move Line', category: 'Notepad', defaultKeyStr: 'Alt + Up', currentKeyStr: 'Alt + Up' },
+    { id: 'app.toggle_vim', label: 'Toggle Vim Mode', category: 'Notepad', defaultKeyStr: 'Alt + Shift + V', currentKeyStr: 'Alt + Shift + V' },
+    { id: 'editor.word_wrap', label: 'Toggle Word Wrap', category: 'Editor', defaultKeyStr: 'Alt + Z', currentKeyStr: 'Alt + Z' },
+    { id: 'editor.status_bar', label: 'Toggle Status Bar', category: 'Editor', defaultKeyStr: 'Alt + Shift + S', currentKeyStr: 'Alt + Shift + S' },
+    { id: 'editor.relative_lines', label: 'Toggle Relative Line Numbers', category: 'Editor', defaultKeyStr: 'Alt + Shift + R', currentKeyStr: 'Alt + Shift + R' },
+    { id: 'editor.expand_snippet', label: 'Expand Snippet at Cursor', category: 'Editor', defaultKeyStr: 'Alt + E', currentKeyStr: 'Alt + E' },
+    { id: 'editor.zoom_in', label: 'Increase Font Size', category: 'Editor', defaultKeyStr: 'Ctrl + =', currentKeyStr: 'Ctrl + =' },
+    { id: 'editor.zoom_out', label: 'Decrease Font Size', category: 'Editor', defaultKeyStr: 'Ctrl + -', currentKeyStr: 'Ctrl + -' },
+    { id: 'editor.zoom_reset', label: 'Reset Font Size', category: 'Editor', defaultKeyStr: 'Ctrl + 0', currentKeyStr: 'Ctrl + 0' }
   ];
   editingShortcutId: string | null = null;
   capturedKeyString: string = '';
@@ -279,16 +349,13 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     this.dismissSplashScreen();
 
     // Intercept Ctrl+P / Cmd+P in capture phase so browser default Print never steals it
-    window.addEventListener(
-      'keydown',
-      (e: KeyboardEvent) => {
-        const isP = e.key.toLowerCase() === 'p' || e.code === 'KeyP';
-        if ((e.ctrlKey || e.metaKey) && isP && !e.altKey) {
-          e.preventDefault();
-        }
-      },
-      { capture: true }
-    );
+    this.ctrlPKeydownListener = (e: KeyboardEvent) => {
+      const isP = e.key.toLowerCase() === 'p' || e.code === 'KeyP';
+      if ((e.ctrlKey || e.metaKey) && isP && !e.altKey) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('keydown', this.ctrlPKeydownListener, { capture: true });
 
     await this.loadCustomFonts();
     this.loadShortcuts();
@@ -302,6 +369,22 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
       this.authStatus = await this.tauri.checkAuthStatus();
       await this.loadPads();
       this.loadSession();
+
+      // Open file or piped stdin passed via CLI on startup (e.g. `bilet notes.md` or `cat log | bilet`)
+      try {
+        const payload = await this.tauri.takeStartupPayload();
+        if (payload) {
+          const newId = await this.tauri.addPad(payload.title || 'Untitled', payload.content || '');
+          if (payload.file_path) {
+            await this.tauri.updatePadFilePath(newId, payload.file_path);
+          }
+          await this.loadPads();
+          await this.openTab(newId);
+        }
+      } catch (cliErr) {
+        console.warn('Startup payload note:', cliErr);
+      }
+
       this.triggerPadEditorFocus();
 
       const win = this.tauri.getWindow();
@@ -329,6 +412,38 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     this.loadFont();
     this.loadDarkMode();
     this.applyEditorSettings();
+
+    // Load unified config.json (migrating from localStorage on first run) and watch for external edits
+    try {
+      const { config } = await this.configService.load();
+      await this.applyFullConfig(config, false);
+      this.configFilePath = await this.tauri.getConfigPath();
+      this.unlistenConfigChanged = await this.tauri.onConfigChanged(async (rawContent) => {
+        const res = this.configService.parseAndValidate(rawContent);
+        if (res.valid && res.config) {
+          await this.applyFullConfig(res.config, false);
+          if (this.showConfigEditor && this.configEditorView) {
+            const current = this.configEditorView.state.doc.toString();
+            if (current !== rawContent) {
+              this.configEditorView.dispatch({
+                changes: { from: 0, to: current.length, insert: rawContent },
+              });
+            }
+            this.configEditorError = null;
+          }
+          this.showToast('config.json reloaded', 'info');
+        } else {
+          this.showToast('External config.json has invalid JSON', 'error', 3500);
+        }
+      });
+
+      this.unlistenBiletUri = await this.tauri.onBiletUri(async (payload) => {
+        await this.handleUriOrApiPayload(payload);
+      });
+    } catch (e) {
+      console.warn('Config initialization note:', e);
+    }
+
     if (this.isSticky) {
       this.tauri.setAlwaysOnTop(true).catch(e => console.error("Initial sticky failed:", e));
     }
@@ -336,15 +451,49 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
   }
 
   ngOnDestroy() {
+    if (this.ctrlPKeydownListener) {
+      window.removeEventListener('keydown', this.ctrlPKeydownListener, { capture: true });
+    }
     if (this.autoSaveTimer) {
       clearTimeout(this.autoSaveTimer);
+      this.autoSaveTimer = null;
       this.savePadNow();
+    }
+    if (this.versionSaveTimer) {
+      clearTimeout(this.versionSaveTimer);
+      this.versionSaveTimer = null;
+    }
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    if (this.unlistenConfigChanged) {
+      this.unlistenConfigChanged();
+      this.unlistenConfigChanged = undefined;
+    }
+    if (this.unlistenBiletUri) {
+      this.unlistenBiletUri();
+      this.unlistenBiletUri = undefined;
+    }
+    if (this.configEditorView) {
+      this.configEditorView.destroy();
+      this.configEditorView = undefined;
     }
     if (this.cmEditorView) {
       this.cmEditorView.destroy();
       this.cmEditorView = undefined;
     }
     this.saveSession();
+  }
+
+  showToast(message: string, type: 'info' | 'success' | 'error' = 'info', durationMs = 2600) {
+    this.toastMessage = message;
+    this.toastType = type;
+    if (this.toastTimer) clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => {
+      this.toastMessage = null;
+      this.toastTimer = null;
+    }, durationMs);
   }
 
   @HostListener("window:beforeunload")
@@ -384,12 +533,26 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     localStorage.removeItem('wordWrap');
     localStorage.removeItem('showStatusBar');
 
+    this.vimConfig = {
+      enabled: false,
+      relativeLineNumbers: false,
+      escapeKey: 'esc',
+      startInInsertMode: false,
+    };
+    localStorage.removeItem('bilet_vim_config');
+    this.applyVimKeyMappings();
+    this.reconfigureVim();
+    this.reconfigureLineNumbers();
+
     // 3. Reset Window
     this.isSticky = false;
     localStorage.setItem('isSticky', 'false');
     await this.tauri.setAlwaysOnTop(false);
 
     this.applyEditorSettings();
+    const defaults = this.configService.cloneDefaults();
+    await this.applyFullConfig(defaults, true);
+    this.showToast('Settings reset to defaults', 'info');
   }
 
   toggleFontSettings() {
@@ -456,6 +619,10 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
       });
       this.cmEditorView.requestMeasure();
     }
+    if (this.appConfig.typography.fontFamily !== fontName) {
+      this.appConfig.typography.fontFamily = fontName;
+      this.persistConfigSilently();
+    }
   }
 
   loadDarkMode() {
@@ -475,6 +642,9 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
       document.documentElement.classList.remove("dark-mode");
     }
     this.updateCodeMirrorTheme();
+    this.appConfig.theme.mode = this.isDarkMode ? 'dark' : 'light';
+    this.applyThemeColorOverrides();
+    this.persistConfigSilently();
   }
 
   ngAfterViewChecked() {
@@ -506,12 +676,16 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     this.fontSize = Number(size);
     localStorage.setItem('fontSize', String(this.fontSize));
     this.applyEditorSettings();
+    this.appConfig.typography.fontSize = this.fontSize;
+    this.persistConfigSilently();
   }
 
   updateLineHeight(height: any) {
     this.lineHeight = Number(height);
     localStorage.setItem('lineHeight', String(this.lineHeight));
     this.applyEditorSettings();
+    this.appConfig.typography.lineHeight = this.lineHeight;
+    this.persistConfigSilently();
   }
 
   toggleWordWrap() {
@@ -519,6 +693,8 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     localStorage.setItem('wordWrap', String(this.wordWrap));
     this.applyEditorSettings();
     this.updateCodeMirrorWordWrap();
+    this.appConfig.editor.wordWrap = this.wordWrap;
+    this.persistConfigSilently();
   }
 
   updateAutoSaveDelay(ms: any) {
@@ -545,11 +721,15 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
   toggleStatusBar() {
     this.showStatusBar = !this.showStatusBar;
     localStorage.setItem('showStatusBar', String(this.showStatusBar));
+    this.appConfig.ui.showStatusBar = this.showStatusBar;
+    this.persistConfigSilently();
   }
 
   toggleSkipSplash() {
     this.skipSplashScreen = !this.skipSplashScreen;
     localStorage.setItem('skipSplashScreen', String(this.skipSplashScreen));
+    this.appConfig.ui.skipSplashScreen = this.skipSplashScreen;
+    this.persistConfigSilently();
   }
 
   dismissSplashScreen() {
@@ -584,13 +764,18 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     this.minimizeToTray = !this.minimizeToTray;
     localStorage.setItem('minimizeToTray', String(this.minimizeToTray));
     this.tauri.setMinimizeToTray(this.minimizeToTray).catch(console.error);
+    this.appConfig.window.minimizeToTray = this.minimizeToTray;
+    this.persistConfigSilently();
   }
 
   async checkForUpdates() {
     try {
+      this.showToast('Checking for updates...', 'info', 2000);
       await this.tauri.checkForUpdates();
+      this.showToast('You are on the latest version', 'success');
     } catch (e) {
       console.error("Update check failed:", e);
+      this.showToast('Unable to check for updates', 'error');
     }
   }
 
@@ -614,13 +799,13 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     try {
       await this.tauri.clearAllVersionHistory();
       this.isConfirmingClearVersions = false;
-      this.showSettings = false; // Close settings to show it worked? Or just stay?
-      // Reload versions if open
+      this.showToast('All version history cleared', 'success');
       if (this.showVersionHistory && this.activeTabId) {
         this.loadVersions(this.activeTabId);
       }
     } catch (e) {
       console.error("Failed to clear version history:", e);
+      this.showToast('Failed to clear version history', 'error');
     }
   }
 
@@ -634,10 +819,11 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
       
       if (selected && typeof selected === 'string') {
         const res = await this.tauri.exportAllPads(selected);
-        alert(res); // Simple feedback
+        this.showToast(res || 'Notes exported', 'success');
       }
     } catch (e) {
       console.error("Bulk export failed:", e);
+      this.showToast('Bulk export failed', 'error');
     }
   }
 
@@ -665,13 +851,7 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
   }
 
   getCleanPlainText(content: string): string {
-    if (!content) return '';
-    if (content.includes('<div>') || content.includes('<p>') || content.includes('<br>')) {
-      const temp = document.createElement('div');
-      temp.innerHTML = content;
-      return (temp.innerText || temp.textContent || '').replace(/\r\n/g, '\n');
-    }
-    return content;
+    return stripHtmlToPlainText(content);
   }
 
   initCodeMirrorEditor() {
@@ -782,17 +962,22 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     const startState = EditorState.create({
       doc: initialText,
       extensions: [
-        cmLineNumbers(),
-        highlightActiveLineGutter(),
+        this.cmVimCompartment.of(this.vimConfig.enabled ? vim() : []),
+        this.cmLineNumbersCompartment.of(this.getLineNumbersExtension()),
+        this.cmTabSizeCompartment.of(EditorState.tabSize.of(this.appConfig.typography.tabSize)),
+        this.cmActiveLineCompartment.of(
+          this.appConfig.editor.highlightActiveLine
+            ? [highlightActiveLine(), highlightActiveLineGutter()]
+            : [highlightActiveLineGutter()]
+        ),
         highlightSpecialChars(),
         history(),
         drawSelection(),
         dropCursor(),
         rectangularSelection(),
         crosshairCursor(),
-        highlightActiveLine(),
         markdown(),
-        cmPlaceholder("Start writing notes, thoughts, or code..."),
+        this.cmPlaceholderCompartment.of(cmPlaceholder(this.appConfig.editor.placeholder)),
         keymap.of([
           ...defaultKeymap,
           ...historyKeymap,
@@ -801,9 +986,9 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
           { key: "Alt-ArrowDown", run: moveLineDown },
           { key: "Shift-Alt-ArrowUp", run: copyLineUp },
           { key: "Shift-Alt-ArrowDown", run: copyLineDown },
-          { key: "Mod-b", run: () => this.toggleMarkdownWrap("**") },
-          { key: "Mod-i", run: () => this.toggleMarkdownWrap("*") },
-          { key: "Mod-u", run: () => this.toggleMarkdownWrap("<u>", "</u>") },
+          { key: "Mod-b", run: () => this.isVimNormalMode() ? false : this.toggleMarkdownWrap("**") },
+          { key: "Mod-i", run: () => this.isVimNormalMode() ? false : this.toggleMarkdownWrap("*") },
+          { key: "Mod-u", run: () => this.isVimNormalMode() ? false : this.toggleMarkdownWrap("<u>", "</u>") },
         ]),
         this.cmThemeCompartment.of(this.isDarkMode ? oneDark : []),
         this.cmWrapCompartment.of(this.wordWrap ? EditorView.lineWrapping : []),
@@ -818,7 +1003,1064 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
       parent: parentEl
     });
 
+    this.registerVimExCommands();
+    this.applyVimKeyMappings();
+    this.attachVimModeListener(true);
+
     this.updateLineNumbers();
+  }
+
+  // ===== Vim Mode & Configuration Methods =====
+
+  private loadVimConfig(): VimConfig {
+    const defaults: VimConfig = {
+      enabled: false,
+      relativeLineNumbers: false,
+      escapeKey: 'esc',
+      startInInsertMode: false,
+    };
+    try {
+      const saved = localStorage.getItem('bilet_vim_config');
+      if (!saved) return defaults;
+      const parsed = JSON.parse(saved);
+      return {
+        enabled: parsed.enabled === true,
+        relativeLineNumbers: parsed.relativeLineNumbers === true,
+        escapeKey: ['esc', 'jk', 'jj'].includes(parsed.escapeKey) ? parsed.escapeKey : 'esc',
+        startInInsertMode: parsed.startInInsertMode === true,
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  private saveVimConfig() {
+    localStorage.setItem('bilet_vim_config', JSON.stringify(this.vimConfig));
+  }
+
+  isVimNormalMode(): boolean {
+    return this.vimConfig.enabled && this.vimModeLabel === 'NORMAL';
+  }
+
+  private getLineNumbersExtension() {
+    if (!this.appConfig.editor.lineNumbers) {
+      return [];
+    }
+    if (!this.vimConfig.relativeLineNumbers) {
+      return cmLineNumbers();
+    }
+    return cmLineNumbers({
+      formatNumber: (lineNo, state) => {
+        const activeLine = state.doc.lineAt(state.selection.main.head).number;
+        const diff = Math.abs(lineNo - activeLine);
+        return diff === 0 ? String(lineNo) : String(diff);
+      },
+    });
+  }
+
+  private registerVimExCommands() {
+    if (this.vimExRegistered) return;
+    this.vimExRegistered = true;
+
+    Vim.defineEx('write', 'w', () => {
+      if (this.activeTabId) {
+        this.downloadPadToLocal(this.activeTabId, false);
+      }
+    });
+
+    Vim.defineEx('quit', 'q', () => {
+      if (this.activeTabId) {
+        this.closeTab(this.activeTabId);
+      }
+    });
+
+    Vim.defineEx('wq', 'wq', () => {
+      if (this.activeTabId) {
+        this.downloadPadToLocal(this.activeTabId, true);
+      }
+    });
+
+    Vim.defineEx('new', 'new', () => {
+      this.createPad();
+    });
+
+    Vim.defineEx('tabnew', 'tabn', () => {
+      this.createPad();
+    });
+
+    Vim.defineEx('bnext', 'bn', () => {
+      this.cycleTab();
+    });
+  }
+
+  private applyVimKeyMappings() {
+    try {
+      Vim.unmap('jk', 'insert');
+    } catch { /* ignore if not mapped */ }
+    try {
+      Vim.unmap('jj', 'insert');
+    } catch { /* ignore if not mapped */ }
+
+    for (const prev of this.appliedCustomVimMaps) {
+      try {
+        Vim.unmap(prev.lhs, prev.ctx);
+      } catch { /* ignore */ }
+    }
+    this.appliedCustomVimMaps = [];
+
+    if (this.vimConfig.escapeKey === 'jk' || this.vimConfig.escapeKey === 'jj') {
+      Vim.map(this.vimConfig.escapeKey, '<Esc>', 'insert');
+    }
+
+    const custom = this.appConfig.vim.customMappings;
+    for (const ctx of ['normal', 'insert', 'visual'] as const) {
+      const mapObj = custom[ctx] || {};
+      for (const [lhs, rhs] of Object.entries(mapObj)) {
+        if (lhs && rhs) {
+          try {
+            Vim.map(lhs, rhs, ctx);
+            this.appliedCustomVimMaps.push({ ctx, lhs });
+          } catch { /* ignore invalid mapping */ }
+        }
+      }
+    }
+  }
+
+  private attachVimModeListener(applyInitialMode = false) {
+    if (!this.cmEditorView || !this.vimConfig.enabled) {
+      this.vimModeLabel = 'NORMAL';
+      return;
+    }
+
+    const cm = getCM(this.cmEditorView);
+    if (!cm) return;
+
+    this.vimModeLabel = 'NORMAL';
+    cm.on('vim-mode-change', (e: { mode?: string; subMode?: string }) => {
+      const mode = (e?.mode || 'normal').toLowerCase();
+      const sub = (e?.subMode || '').toLowerCase();
+      if (mode === 'insert') {
+        this.vimModeLabel = 'INSERT';
+      } else if (mode === 'replace') {
+        this.vimModeLabel = 'REPLACE';
+      } else if (mode === 'visual') {
+        if (sub === 'linewise') this.vimModeLabel = 'V-LINE';
+        else if (sub === 'blockwise') this.vimModeLabel = 'V-BLOCK';
+        else this.vimModeLabel = 'VISUAL';
+      } else {
+        this.vimModeLabel = 'NORMAL';
+      }
+    });
+
+    if (applyInitialMode && this.vimConfig.startInInsertMode) {
+      try {
+        Vim.handleKey(cm, 'i', 'user');
+      } catch { /* ignore */ }
+    }
+  }
+
+  reconfigureVim() {
+    if (!this.cmEditorView) return;
+    this.cmEditorView.dispatch({
+      effects: this.cmVimCompartment.reconfigure(
+        this.vimConfig.enabled ? vim() : []
+      ),
+    });
+    this.attachVimModeListener(false);
+    this.cmEditorView.requestMeasure();
+  }
+
+  reconfigureLineNumbers() {
+    if (!this.cmEditorView) return;
+    this.cmEditorView.dispatch({
+      effects: this.cmLineNumbersCompartment.reconfigure(this.getLineNumbersExtension()),
+    });
+    this.cmEditorView.requestMeasure();
+  }
+
+  toggleVimMode() {
+    this.vimConfig.enabled = !this.vimConfig.enabled;
+    this.saveVimConfig();
+    this.appConfig.vim.enabled = this.vimConfig.enabled;
+    this.applyVimKeyMappings();
+    this.reconfigureVim();
+    this.persistConfigSilently();
+  }
+
+  toggleRelativeLineNumbers() {
+    this.vimConfig.relativeLineNumbers = !this.vimConfig.relativeLineNumbers;
+    this.saveVimConfig();
+    this.appConfig.editor.relativeLineNumbers = this.vimConfig.relativeLineNumbers;
+    this.reconfigureLineNumbers();
+    this.persistConfigSilently();
+  }
+
+  setVimEscapeKey(key: 'esc' | 'jk' | 'jj') {
+    this.vimConfig.escapeKey = key;
+    this.saveVimConfig();
+    this.appConfig.vim.escapeKey = key;
+    this.applyVimKeyMappings();
+    this.persistConfigSilently();
+  }
+
+  toggleVimStartInInsertMode() {
+    this.vimConfig.startInInsertMode = !this.vimConfig.startInInsertMode;
+    this.saveVimConfig();
+    this.appConfig.vim.startInInsertMode = this.vimConfig.startInInsertMode;
+    this.persistConfigSilently();
+  }
+
+  openVimConfig() {
+    this.showSettings = false;
+    this.activeVimConfigTab = 'settings';
+    this.showVimConfig = true;
+  }
+
+  closeVimConfig() {
+    this.showVimConfig = false;
+    this.triggerPadEditorFocus();
+  }
+
+  // ===== Unified JSON Config Engine & Editor =====
+
+  private persistConfigSilently() {
+    this.configService.save(this.appConfig).catch((e) =>
+      console.warn('Failed to persist config.json:', e)
+    );
+  }
+
+  private applyThemeColorOverrides() {
+    const root = document.documentElement.style;
+    const palette: ThemeColorOverrides = this.isDarkMode
+      ? this.appConfig.theme.colors.dark
+      : this.appConfig.theme.colors.light;
+
+    const varMap: [keyof ThemeColorOverrides, string][] = [
+      ['background', '--bg-color'],
+      ['foreground', '--text-color'],
+      ['accent', '--accent-color'],
+      ['border', '--border-color'],
+      ['hover', '--hover-color'],
+      ['selection', '--selection-bg'],
+      ['selectionText', '--selection-color'],
+      ['selectionMatch', '--selection-match-bg'],
+      ['scrollbarThumb', '--scrollbar-thumb'],
+      ['scrollbarTrack', '--scrollbar-track'],
+      ['titlebarBg', '--titlebar-bg'],
+      ['titlebarText', '--titlebar-text'],
+      ['titlebarBorder', '--titlebar-border'],
+      ['tabBarBg', '--tabbar-bg'],
+      ['tabBg', '--tab-bg'],
+      ['tabActiveBg', '--tab-active-bg'],
+      ['tabText', '--tab-text'],
+      ['tabActiveText', '--tab-active-text'],
+      ['tabBorder', '--tab-border'],
+      ['dirtyIndicator', '--dirty-indicator'],
+      ['editorBg', '--editor-bg'],
+      ['editorText', '--editor-text'],
+      ['gutterBg', '--gutter-bg'],
+      ['gutterText', '--gutter-text'],
+      ['activeLineBg', '--active-line-bg'],
+      ['activeLineGutterText', '--active-line-gutter-text'],
+      ['cursorColor', '--cursor-color'],
+      ['statusBarBg', '--statusbar-bg'],
+      ['statusBarText', '--statusbar-text'],
+      ['statusBarBorder', '--statusbar-border'],
+      ['modalBg', '--modal-bg'],
+      ['modalText', '--modal-text'],
+      ['modalBorder', '--modal-border'],
+      ['modalBackdrop', '--modal-backdrop'],
+      ['drawerBg', '--drawer-bg'],
+      ['inputBg', '--input-bg'],
+      ['inputBorder', '--input-border'],
+      ['buttonPrimaryBg', '--btn-primary-bg'],
+      ['buttonPrimaryText', '--btn-primary-text'],
+      ['buttonSecondaryBg', '--btn-secondary-bg'],
+      ['buttonSecondaryText', '--btn-secondary-text'],
+      ['dangerColor', '--danger-color'],
+      ['successColor', '--success-color'],
+    ];
+
+    for (const [key, cssVar] of varMap) {
+      const val = palette[key];
+      if (val) {
+        root.setProperty(cssVar, val);
+      } else {
+        root.removeProperty(cssVar);
+      }
+    }
+
+    const layout = this.appConfig.theme.layout;
+    root.setProperty('--titlebar-height', `${layout.titlebarHeightPx}px`);
+    root.setProperty('--statusbar-height', `${layout.statusBarHeightPx}px`);
+    root.setProperty('--modal-radius', `${layout.modalRadiusPx}px`);
+    root.setProperty('--editor-padding-x', `${layout.editorPaddingX}px`);
+    root.setProperty('--editor-padding-y', `${layout.editorPaddingY}px`);
+    root.setProperty('--editor-letter-spacing', `${this.appConfig.typography.letterSpacingPx}px`);
+    root.setProperty('--editor-ligatures', this.appConfig.typography.ligatures ? 'normal' : 'none');
+    if (this.appConfig.typography.fontFeatureSettings) {
+      root.setProperty('--editor-font-features', this.appConfig.typography.fontFeatureSettings);
+    } else {
+      root.removeProperty('--editor-font-features');
+    }
+  }
+
+  private parseExternalColorPalette(rawJson: string): Partial<ThemeColorOverrides> {
+    try {
+      const data = JSON.parse(rawJson);
+      if (!data || typeof data !== 'object') return {};
+
+      // Format 1: Bilet theme file ({ colors: { dark/light } } or flat ThemeColorOverrides)
+      if (data.colors && (data.colors.dark || data.colors.light)) {
+        return (this.isDarkMode ? data.colors.dark : data.colors.light) || {};
+      }
+      if (data.background || data.foreground || data.editorBg) {
+        return data as Partial<ThemeColorOverrides>;
+      }
+
+      // Format 2: Pywal / Wallust / Matugen ({ special: { background, foreground, cursor }, colors: { color0..color15 } })
+      if (data.special && data.colors) {
+        const bg = data.special.background;
+        const fg = data.special.foreground;
+        const accent = data.colors.color4 || data.colors.color2 || fg;
+        return {
+          background: bg || null,
+          foreground: fg || null,
+          titlebarBg: bg || null,
+          editorBg: bg || null,
+          gutterBg: bg || null,
+          statusBarBg: bg || null,
+          modalBg: bg || null,
+          drawerBg: bg || null,
+          hover: data.colors.color0 || null,
+          border: data.colors.color8 || null,
+          accent: accent || null,
+          cursorColor: data.special.cursor || accent || fg || null,
+          dangerColor: data.colors.color1 || null,
+          successColor: data.colors.color2 || null,
+        };
+      }
+
+      // Format 3: Base16 / Base24 ({ base00..base0F })
+      if (data.base00 && data.base05) {
+        const hex = (v: string) => (v && !v.startsWith('#') ? `#${v}` : v);
+        return {
+          background: hex(data.base00),
+          foreground: hex(data.base05),
+          titlebarBg: hex(data.base00),
+          editorBg: hex(data.base00),
+          gutterBg: hex(data.base00),
+          gutterText: data.base03 ? hex(data.base03) : null,
+          hover: data.base01 ? hex(data.base01) : null,
+          selection: data.base02 ? hex(data.base02) : null,
+          border: data.base02 ? hex(data.base02) : null,
+          accent: data.base0D ? hex(data.base0D) : null,
+          dangerColor: data.base08 ? hex(data.base08) : null,
+          successColor: data.base0B ? hex(data.base0B) : null,
+        };
+      }
+    } catch { /* ignore invalid external theme JSON */ }
+    return {};
+  }
+
+  private async applyExternalIntegrations(cfg: BiletConfig) {
+    // 1. External theme file ($APPDATA/themes/<name>.json) or external color file (e.g. ~/.cache/wal/colors.json)
+    let externalPalette: Partial<ThemeColorOverrides> = {};
+    if (cfg.theme.externalTheme) {
+      try {
+        const raw = await this.tauri.readExternalTheme(cfg.theme.externalTheme);
+        externalPalette = { ...externalPalette, ...this.parseExternalColorPalette(raw) };
+      } catch (e) {
+        console.warn('External theme load failed:', e);
+      }
+    }
+    if (cfg.theme.externalColorFile) {
+      try {
+        const raw = await this.tauri.readExternalFile(cfg.theme.externalColorFile);
+        externalPalette = { ...externalPalette, ...this.parseExternalColorPalette(raw) };
+      } catch (e) {
+        console.warn('External color file load failed:', e);
+      }
+    }
+
+    if (Object.keys(externalPalette).length > 0) {
+      const activeOverrides = this.isDarkMode ? cfg.theme.colors.dark : cfg.theme.colors.light;
+      const merged: ThemeColorOverrides = { ...activeOverrides };
+      for (const [k, v] of Object.entries(externalPalette)) {
+        const key = k as keyof ThemeColorOverrides;
+        if (!merged[key] && typeof v === 'string' && v.trim()) {
+          merged[key] = v.trim();
+        }
+      }
+      const prev = this.isDarkMode ? this.appConfig.theme.colors.dark : this.appConfig.theme.colors.light;
+      if (this.isDarkMode) this.appConfig.theme.colors.dark = merged;
+      else this.appConfig.theme.colors.light = merged;
+      this.applyThemeColorOverrides();
+      if (this.isDarkMode) this.appConfig.theme.colors.dark = prev;
+      else this.appConfig.theme.colors.light = prev;
+    }
+
+    // 2. Optional $APPDATA/user.css injection
+    const styleId = 'bilet-user-css';
+    const existingEl = document.getElementById(styleId);
+    if (cfg.theme.userCss) {
+      try {
+        const css = await this.tauri.readUserCss();
+        if (css) {
+          const el = existingEl || document.createElement('style');
+          el.id = styleId;
+          el.textContent = css;
+          if (!existingEl) document.head.appendChild(el);
+        } else if (existingEl) {
+          existingEl.remove();
+        }
+      } catch (e) {
+        console.warn('Failed to load user.css:', e);
+      }
+    } else if (existingEl) {
+      existingEl.remove();
+    }
+  }
+
+  async openLocalFile() {
+    try {
+      const selected = await this.tauri.openDialog({
+        multiple: false,
+        title: 'Open Local File in Bilet',
+      });
+      if (!selected || typeof selected !== 'string') return;
+      const content = await this.tauri.readExternalFile(selected);
+      const fileName = getFileBasename(selected);
+      const newId = await this.tauri.addPad(fileName, content);
+      await this.tauri.updatePadFilePath(newId, selected);
+      await this.loadPads();
+      await this.openTab(newId);
+      this.showToast(`Opened ${fileName}`, 'success');
+    } catch (e) {
+      console.error('Failed to open local file:', e);
+      this.showToast('Failed to open file', 'error');
+    }
+  }
+
+  async applyFullConfig(cfg: BiletConfig, persist = false) {
+    this.appConfig = cfg;
+
+    // 1. Theme mode
+    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    this.isDarkMode =
+      cfg.theme.mode === 'dark' || (cfg.theme.mode === 'system' && prefersDark);
+    localStorage.setItem('darkMode', String(this.isDarkMode));
+    if (this.isDarkMode) document.documentElement.classList.add('dark-mode');
+    else document.documentElement.classList.remove('dark-mode');
+    this.animationSpeed = cfg.theme.animationSpeed;
+    localStorage.setItem('animationSpeed', this.animationSpeed);
+    this.updateCodeMirrorTheme();
+
+    // 2. Typography & layout
+    this.fontSize = cfg.typography.fontSize;
+    this.lineHeight = cfg.typography.lineHeight;
+    localStorage.setItem('fontSize', String(this.fontSize));
+    localStorage.setItem('lineHeight', String(this.lineHeight));
+    this.setFont(cfg.typography.fontFamily);
+
+    // 3. Editor behavior
+    this.wordWrap = cfg.editor.wordWrap;
+    this.spellCheckEnabled = cfg.editor.spellCheck;
+    this.autoSaveDelay = cfg.editor.autoSaveDelayMs;
+    localStorage.setItem('wordWrap', String(this.wordWrap));
+    this.applyEditorSettings();
+    this.applyThemeColorOverrides();
+    await this.applyExternalIntegrations(cfg);
+    this.updateCodeMirrorWordWrap();
+
+    // 4. Vim & line numbers
+    this.vimConfig = {
+      enabled: cfg.vim.enabled,
+      relativeLineNumbers: cfg.editor.relativeLineNumbers,
+      escapeKey: cfg.vim.escapeKey,
+      startInInsertMode: cfg.vim.startInInsertMode,
+    };
+    this.saveVimConfig();
+    this.applyVimKeyMappings();
+    this.reconfigureVim();
+    this.reconfigureLineNumbers();
+
+    if (this.cmEditorView) {
+      this.cmEditorView.dispatch({
+        effects: [
+          this.cmTabSizeCompartment.reconfigure(EditorState.tabSize.of(cfg.typography.tabSize)),
+          this.cmActiveLineCompartment.reconfigure(
+            cfg.editor.highlightActiveLine
+              ? [highlightActiveLine(), highlightActiveLineGutter()]
+              : [highlightActiveLineGutter()]
+          ),
+          this.cmPlaceholderCompartment.reconfigure(cmPlaceholder(cfg.editor.placeholder)),
+        ],
+      });
+    }
+
+    // 5. UI visibility & history
+    this.showStatusBar = cfg.ui.showStatusBar;
+    this.skipSplashScreen = cfg.ui.skipSplashScreen;
+    localStorage.setItem('showStatusBar', String(this.showStatusBar));
+    localStorage.setItem('skipSplashScreen', String(this.skipSplashScreen));
+
+    this.versionAutoSaveInterval = cfg.history.autoSaveIntervalMs;
+    this.versionRetention = cfg.history.retention;
+
+    // 6. Window
+    this.isSticky = cfg.window.alwaysOnTop;
+    this.minimizeToTray = cfg.window.minimizeToTray;
+    localStorage.setItem('isSticky', String(this.isSticky));
+    localStorage.setItem('minimizeToTray', String(this.minimizeToTray));
+    this.tauri.setAlwaysOnTop(this.isSticky).catch(() => {});
+    this.tauri.setMinimizeToTray(this.minimizeToTray).catch(() => {});
+    if (cfg.window.launchAtStartup !== this.autoStartEnabled) {
+      const targetAutostart = cfg.window.launchAtStartup;
+      (targetAutostart ? this.tauri.enableAutostart() : this.tauri.disableAutostart())
+        .then(() => this.tauri.isAutostartEnabled())
+        .then((enabled) => {
+          this.autoStartEnabled = enabled;
+        })
+        .catch(() => {});
+    }
+
+    // 7. Shortcuts
+    this.shortcuts.forEach((sc) => {
+      if (Object.prototype.hasOwnProperty.call(cfg.shortcuts, sc.id)) {
+        const val = cfg.shortcuts[sc.id];
+        sc.currentKeyStr = val ? val : '';
+      } else {
+        sc.currentKeyStr = sc.defaultKeyStr;
+      }
+    });
+    this.saveShortcuts();
+
+    // 8. Opt-in Localhost API, Templates, Snippets, User Shell Ex Commands & JS Plugins
+    this.tauri
+      .configureLocalApi(cfg.api.enabled, cfg.api.port, cfg.api.token)
+      .catch((e) => console.warn('Local API config note:', e));
+
+    this.integrations.refreshTemplates();
+    this.integrations.refreshSnippets();
+
+    for (const cmd of cfg.commands) {
+      if (cmd.ex) {
+        try {
+          Vim.defineEx(cmd.ex, cmd.ex, () => {
+            this.executeUserShellCommand(cmd);
+          });
+        } catch { /* ignore */ }
+      }
+    }
+
+    await this.integrations.loadAndInitPlugins(cfg.plugins.enabled, cfg.plugins.disabled, {
+      version: this.appVersion,
+      getActiveNote: () =>
+        this.activePad
+          ? {
+              id: this.activePad.id,
+              title: this.activePad.title,
+              content: this.padText,
+              file_path: this.activePad.file_path,
+            }
+          : null,
+      setActiveNote: (content: string) => {
+        this.updateCodeMirrorEditorContent(content);
+        this.onPadContentChange();
+      },
+      createNote: async (title: string, content: string) => {
+        const id = await this.tauri.addPad(title || 'Untitled', content || '');
+        await this.loadPads();
+        await this.openTab(id);
+      },
+      showToast: (msg, type) => this.showToast(msg, type),
+      registerExCommand: (name, fn) => {
+        try {
+          Vim.defineEx(name, name, fn);
+        } catch { /* ignore */ }
+      },
+    });
+
+    if (persist) {
+      await this.configService.save(cfg);
+    }
+  }
+
+  // ===== Open Integration Handlers (URI, Shell Commands, Hooks, Templates, Snippets, Import/Export, Palette) =====
+
+  private async handleUriOrApiPayload(payload: {
+    action: string;
+    title?: string | null;
+    content?: string | null;
+    file?: string | null;
+  }) {
+    try {
+      if (payload.action === 'open' && payload.file) {
+        const content = await this.tauri.readExternalFile(payload.file);
+        const name = getFileBasename(payload.file);
+        const id = await this.tauri.addPad(name, content);
+        await this.tauri.updatePadFilePath(id, payload.file);
+        await this.loadPads();
+        await this.openTab(id);
+        this.showToast(`Opened ${name}`, 'success');
+      } else if (payload.action === 'append' && payload.content) {
+        if (this.activePad && this.cmEditorView) {
+          const cur = this.cmEditorView.state.doc.toString();
+          const sep = cur.endsWith('\n') || cur.length === 0 ? '' : '\n';
+          this.updateCodeMirrorEditorContent(cur + sep + payload.content);
+          this.onPadContentChange();
+          this.showToast('Appended to active note', 'info');
+        }
+      } else if (payload.action === 'new') {
+        const content = payload.content || '';
+        const title = payload.title || content.split('\n')[0]?.trim() || 'Untitled';
+        const id = await this.tauri.addPad(title, content);
+        await this.loadPads();
+        await this.openTab(id);
+        this.showToast(`Created "${title}"`, 'success');
+      }
+    } catch (e) {
+      console.error('Failed to handle URI/API action:', e);
+      this.showToast('External action failed', 'error');
+    }
+  }
+
+  private buildHookEnvVars(pad?: Pad | null): [string, string][] {
+    const vars: [string, string][] = [];
+    if (pad) {
+      vars.push(['BILET_NOTE_ID', String(pad.id)]);
+      vars.push(['BILET_NOTE_TITLE', pad.title || 'Untitled']);
+      if (pad.file_path) vars.push(['BILET_NOTE_FILE', pad.file_path]);
+    }
+    if (this.appConfig.sync.folderPath) {
+      vars.push(['BILET_SYNC_DIR', this.appConfig.sync.folderPath]);
+    }
+    return vars;
+  }
+
+  private triggerLifecycleHook(hookName: 'onSave' | 'onCreate' | 'onArchive', pad?: Pad | null) {
+    const cmd = this.appConfig.hooks[hookName];
+    if (!cmd) return;
+    this.tauri.runLifecycleHook(cmd, this.buildHookEnvVars(pad)).catch(() => {});
+  }
+
+  async executeUserShellCommand(cmd: UserShellCommand) {
+    try {
+      let stdinText: string | null = null;
+      if (cmd.input === 'selection') {
+        stdinText = this.selectedPadText || this.padText;
+      } else if (cmd.input === 'document') {
+        stdinText = this.padText;
+      }
+
+      const out = await this.tauri.runUserCommand(
+        cmd.cmd,
+        stdinText,
+        this.buildHookEnvVars(this.activePad)
+      );
+
+      if (cmd.output === 'replace' && this.cmEditorView) {
+        const sel = this.cmEditorView.state.selection.main;
+        if (cmd.input === 'selection' && !sel.empty) {
+          this.cmEditorView.dispatch({
+            changes: { from: sel.from, to: sel.to, insert: out },
+          });
+        } else {
+          this.updateCodeMirrorEditorContent(out);
+        }
+        this.onPadContentChange();
+        this.showToast(`${cmd.name} applied`, 'success');
+      } else if (cmd.output === 'new_tab') {
+        const id = await this.tauri.addPad(cmd.name, out);
+        await this.loadPads();
+        await this.openTab(id);
+        this.showToast(`Created tab from ${cmd.name}`, 'success');
+      } else if (cmd.output === 'toast') {
+        this.showToast(out.trim().slice(0, 120) || `${cmd.name} done`, 'success');
+      } else {
+        this.showToast(`${cmd.name} completed`, 'success');
+      }
+    } catch (err: any) {
+      this.showToast(`${cmd.name}: ${String(err).slice(0, 100)}`, 'error', 4000);
+    }
+  }
+
+  async applyTemplate(name: string, asNewTab: boolean) {
+    try {
+      const raw = await this.tauri.readTemplate(name);
+      const baseTitle = name.replace(/\.(md|txt)$/i, '');
+      const expanded = await this.integrations.expandTemplate(raw, baseTitle);
+      if (asNewTab || !this.cmEditorView) {
+        const id = await this.tauri.addPad(baseTitle, expanded);
+        await this.loadPads();
+        await this.openTab(id);
+      } else {
+        const sel = this.cmEditorView.state.selection.main;
+        this.cmEditorView.dispatch({
+          changes: { from: sel.from, to: sel.to, insert: expanded },
+          selection: { anchor: sel.from + expanded.length },
+        });
+        this.onPadContentChange();
+      }
+      this.showToast(`Template "${baseTitle}" applied`, 'success');
+    } catch {
+      this.showToast(`Failed to apply template "${name}"`, 'error');
+    }
+  }
+
+  expandSnippetAtCursor(): boolean {
+    if (!this.cmEditorView || this.integrations.snippets.length === 0) return false;
+    const view = this.cmEditorView;
+    const head = view.state.selection.main.head;
+    const line = view.state.doc.lineAt(head);
+    const beforeCursor = line.text.slice(0, head - line.from);
+    const tokenMatch = /(\S+)$/.exec(beforeCursor);
+    if (!tokenMatch) return false;
+
+    const token = tokenMatch[1];
+    const snippet = this.integrations.snippets.find((s) => s.prefix === token);
+    if (!snippet) return false;
+
+    const { text, cursorOffset } = this.integrations.expandSnippetBody(snippet.body);
+    const replaceFrom = head - token.length;
+    view.dispatch({
+      changes: { from: replaceFrom, to: head, insert: text },
+      selection: { anchor: replaceFrom + cursorOffset },
+    });
+    this.onPadContentChange();
+    return true;
+  }
+
+  insertSnippetByName(body: string) {
+    if (!this.cmEditorView) return;
+    const { text, cursorOffset } = this.integrations.expandSnippetBody(body);
+    const sel = this.cmEditorView.state.selection.main;
+    this.cmEditorView.dispatch({
+      changes: { from: sel.from, to: sel.to, insert: text },
+      selection: { anchor: sel.from + cursorOffset },
+    });
+    this.onPadContentChange();
+  }
+
+  async importMarkdownFolder() {
+    try {
+      const selected = await this.tauri.openDialog({
+        directory: true,
+        multiple: false,
+        title: 'Select Markdown / Obsidian Folder to Import',
+      });
+      if (!selected || typeof selected !== 'string') return;
+      const count = await this.tauri.importMarkdownFolder(selected);
+      await this.loadPads();
+      this.showToast(`Imported ${count} note${count === 1 ? '' : 's'}`, 'success');
+    } catch {
+      this.showToast('Failed to import Markdown folder', 'error');
+    }
+  }
+
+  async exportJsonBundle() {
+    try {
+      const dest = await this.tauri.saveDialog({
+        defaultPath: 'bilet_notes.json',
+        filters: [{ name: 'JSON Bundle', extensions: ['json'] }],
+      });
+      if (!dest) return;
+      const count = await this.tauri.exportJsonBundle(dest);
+      this.showToast(`Exported ${count} note${count === 1 ? '' : 's'} to JSON`, 'success');
+    } catch {
+      this.showToast('Failed to export JSON bundle', 'error');
+    }
+  }
+
+  async importJsonBundle() {
+    try {
+      const selected = await this.tauri.openDialog({
+        multiple: false,
+        filters: [{ name: 'JSON Bundle', extensions: ['json'] }],
+        title: 'Import Bilet JSON Bundle',
+      });
+      if (!selected || typeof selected !== 'string') return;
+      const count = await this.tauri.importJsonBundle(selected);
+      await this.loadPads();
+      this.showToast(`Imported ${count} note${count === 1 ? '' : 's'} from JSON`, 'success');
+    } catch {
+      this.showToast('Failed to import JSON bundle', 'error');
+    }
+  }
+
+  openCommandPalette() {
+    this.showSettings = false;
+    this.showVimConfig = false;
+    this.showHelp = false;
+    this.paletteSearchTerm = '';
+    this.focusedPaletteIndex = 0;
+    this.showCommandPalette = true;
+    this.integrations.refreshTemplates();
+    this.integrations.refreshSnippets();
+    setTimeout(() => this.paletteSearchInput?.focus(), 20);
+  }
+
+  closeCommandPalette() {
+    this.showCommandPalette = false;
+    this.triggerPadEditorFocus();
+  }
+
+  get allPaletteCommands(): PaletteCommand[] {
+    const cmds: PaletteCommand[] = [
+      { id: 'core:config', label: 'Edit config.json', category: 'Config', hint: 'Ctrl+Shift+,', run: () => this.openConfigEditor() },
+      { id: 'core:open_file', label: 'Open Local File', category: 'File', hint: 'Ctrl+Shift+O', run: () => this.openLocalFile() },
+      { id: 'core:save_file', label: 'Save Note to Disk', category: 'File', hint: 'Ctrl+S', run: () => { if (this.activeTabId) this.downloadPadToLocal(this.activeTabId, false); } },
+      { id: 'core:import_md', label: 'Import Markdown / Obsidian Folder', category: 'Import / Export', run: () => this.importMarkdownFolder() },
+      { id: 'core:export_json', label: 'Export Portable JSON Bundle', category: 'Import / Export', run: () => this.exportJsonBundle() },
+      { id: 'core:import_json', label: 'Import JSON Bundle', category: 'Import / Export', run: () => this.importJsonBundle() },
+      { id: 'core:export_txt', label: 'Export All Notes (.txt)', category: 'Import / Export', run: () => this.startBulkExport() },
+      { id: 'core:backup_db', label: 'Backup Encrypted Database (.db)', category: 'Import / Export', run: () => this.startBackup() },
+      { id: 'core:vim_toggle', label: 'Toggle Vim Mode', category: 'Editor', hint: 'Alt+Shift+V', run: () => this.toggleVimMode() },
+      { id: 'core:vim_cfg', label: 'Vim Configuration', category: 'Editor', hint: 'Alt+V', run: () => this.openVimConfig() },
+      { id: 'core:rel_lines', label: 'Toggle Relative Line Numbers', category: 'Editor', hint: 'Alt+Shift+R', run: () => this.toggleRelativeLineNumbers() },
+      { id: 'core:theme', label: 'Toggle Dark / Light Theme', category: 'Appearance', hint: 'Ctrl+Shift+L', run: () => this.toggleDarkMode() },
+      { id: 'core:font', label: 'Choose Font Family', category: 'Appearance', hint: 'Alt+F', run: () => this.toggleFontSettings() },
+      { id: 'core:checkpoint', label: 'Create Version Checkpoint', category: 'History', run: () => this.createCheckpoint() },
+    ];
+
+    for (const c of this.appConfig.commands) {
+      cmds.push({
+        id: `shell:${c.name}`,
+        label: c.name,
+        category: 'Shell Command',
+        hint: c.shortcut || (c.ex ? `:${c.ex}` : undefined),
+        run: () => this.executeUserShellCommand(c),
+      });
+    }
+
+    for (const tpl of this.integrations.templates) {
+      const clean = tpl.replace(/\.(md|txt)$/i, '');
+      cmds.push({
+        id: `tpl-new:${tpl}`,
+        label: `New Note from Template: ${clean}`,
+        category: 'Template',
+        run: () => this.applyTemplate(tpl, true),
+      });
+      cmds.push({
+        id: `tpl-ins:${tpl}`,
+        label: `Insert Template: ${clean}`,
+        category: 'Template',
+        run: () => this.applyTemplate(tpl, false),
+      });
+    }
+
+    for (const sn of this.integrations.snippets) {
+      cmds.push({
+        id: `snip:${sn.prefix}:${sn.name}`,
+        label: `Insert Snippet: ${sn.description}`,
+        category: 'Snippet',
+        hint: sn.prefix,
+        run: () => this.insertSnippetByName(sn.body),
+      });
+    }
+
+    for (const pcmd of this.integrations.pluginCommands) {
+      cmds.push(pcmd);
+    }
+
+    return cmds;
+  }
+
+  get filteredPaletteCommands(): PaletteCommand[] {
+    const q = this.paletteSearchTerm.trim().toLowerCase();
+    const all = this.allPaletteCommands;
+    if (!q) return all;
+    return all.filter(
+      (c) =>
+        c.label.toLowerCase().includes(q) ||
+        c.category.toLowerCase().includes(q) ||
+        (c.hint || '').toLowerCase().includes(q)
+    );
+  }
+
+  async runPaletteCommand(cmd: PaletteCommand) {
+    this.closeCommandPalette();
+    await cmd.run();
+  }
+
+  async openConfigEditor() {
+    this.showSettings = false;
+    this.showVimConfig = false;
+    this.showHelp = false;
+    this.isConfirmingResetConfig = false;
+    this.configEditorError = null;
+    this.showConfigEditor = true;
+
+    let initialJson = this.configService.stringify(this.appConfig);
+    try {
+      const disk = await this.tauri.readConfig();
+      if (disk) initialJson = disk;
+      if (!this.configFilePath) {
+        this.configFilePath = await this.tauri.getConfigPath();
+      }
+    } catch { /* fallback to in-memory config */ }
+
+    setTimeout(() => this.initConfigCodeMirror(initialJson), 20);
+  }
+
+  private initConfigCodeMirror(initialJson: string) {
+    const parent = this.configEditorContainer?.nativeElement;
+    if (!parent) return;
+
+    if (this.configEditorView) {
+      this.configEditorView.destroy();
+      this.configEditorView = undefined;
+    }
+
+    const state = EditorState.create({
+      doc: initialJson,
+      extensions: [
+        this.vimConfig.enabled ? vim() : [],
+        cmLineNumbers(),
+        highlightActiveLineGutter(),
+        highlightActiveLine(),
+        history(),
+        drawSelection(),
+        json(),
+        EditorView.lineWrapping,
+        this.isDarkMode ? oneDark : [],
+        this.getFontTheme(this.getCurrentFontFamily()),
+        keymap.of([
+          ...defaultKeymap,
+          ...historyKeymap,
+          indentWithTab,
+          {
+            key: 'Mod-s',
+            run: () => {
+              this.saveConfigFromEditor();
+              return true;
+            },
+          },
+          {
+            key: 'Shift-Alt-f',
+            run: () => {
+              this.formatConfigEditor();
+              return true;
+            },
+          },
+        ]),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged) {
+            const text = update.state.doc.toString();
+            const res = this.configService.parseAndValidate(text);
+            this.configEditorError = res.valid ? null : res.error;
+          }
+        }),
+      ],
+    });
+
+    this.configEditorView = new EditorView({ state, parent });
+    this.configEditorView.focus();
+  }
+
+  async saveConfigFromEditor() {
+    if (!this.configEditorView) return;
+    const raw = this.configEditorView.state.doc.toString();
+    const res = this.configService.parseAndValidate(raw);
+    if (!res.valid || !res.config) {
+      this.configEditorError = res.error || 'Invalid JSON';
+      this.showToast('Fix JSON syntax errors before saving', 'error');
+      return;
+    }
+    try {
+      await this.tauri.writeConfig(raw);
+      await this.applyFullConfig(res.config, false);
+      this.configEditorError = null;
+      this.showToast('config.json applied', 'success');
+    } catch (e: any) {
+      this.configEditorError = String(e);
+      this.showToast('Failed to save config.json', 'error');
+    }
+  }
+
+  formatConfigEditor() {
+    if (!this.configEditorView) return;
+    const raw = this.configEditorView.state.doc.toString();
+    try {
+      const formatted = JSON.stringify(JSON.parse(raw), null, 2) + '\n';
+      this.configEditorView.dispatch({
+        changes: { from: 0, to: raw.length, insert: formatted },
+      });
+      this.configEditorError = null;
+    } catch (e: any) {
+      this.configEditorError = e?.message || 'Cannot format invalid JSON';
+    }
+  }
+
+  async reloadConfigFromDisk() {
+    try {
+      const disk = await this.tauri.readConfig();
+      if (!disk) {
+        this.showToast('No config.json on disk yet', 'info');
+        return;
+      }
+      const res = this.configService.parseAndValidate(disk);
+      if (this.configEditorView) {
+        const cur = this.configEditorView.state.doc.toString();
+        this.configEditorView.dispatch({
+          changes: { from: 0, to: cur.length, insert: disk },
+        });
+      }
+      if (res.valid && res.config) {
+        await this.applyFullConfig(res.config, false);
+        this.configEditorError = null;
+        this.showToast('Reloaded config.json from disk', 'success');
+      } else {
+        this.configEditorError = res.error;
+        this.showToast('Loaded file has invalid JSON', 'error');
+      }
+    } catch {
+      this.showToast('Failed to reload config.json', 'error');
+    }
+  }
+
+  async resetConfigToDefaults() {
+    if (!this.isConfirmingResetConfig) {
+      this.isConfirmingResetConfig = true;
+      return;
+    }
+    const defaults = this.configService.cloneDefaults();
+    const formatted = this.configService.stringify(defaults);
+    try {
+      await this.applyFullConfig(defaults, true);
+      if (this.configEditorView) {
+        const cur = this.configEditorView.state.doc.toString();
+        this.configEditorView.dispatch({
+          changes: { from: 0, to: cur.length, insert: formatted },
+        });
+      }
+      this.configEditorError = null;
+      this.isConfirmingResetConfig = false;
+      this.showToast('config.json reset to defaults', 'info');
+    } catch {
+      this.showToast('Failed to reset config.json', 'error');
+    }
+  }
+
+  async openConfigExternally() {
+    if (!this.configFilePath) return;
+    try {
+      await this.tauri.openPath(this.configFilePath);
+    } catch {
+      this.showToast('Could not open config.json externally', 'error');
+    }
+  }
+
+  closeConfigEditor() {
+    if (this.configEditorView) {
+      this.configEditorView.destroy();
+      this.configEditorView = undefined;
+    }
+    this.showConfigEditor = false;
+    this.isConfirmingResetConfig = false;
+    this.configEditorError = null;
+    this.triggerPadEditorFocus();
   }
 
   updateCodeMirrorEditorContent(newText: string) {
@@ -852,10 +2094,19 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
 
   @HostListener("window:keydown", ["$event"])
   handleGlobalKeys(event: KeyboardEvent) {
+    // Dismiss splash screen via keyboard
+    if (this.showSplash && (event.key === 'Enter' || event.key === ' ' || event.key === 'Escape')) {
+      event.preventDefault();
+      this.dismissSplashScreenImmediately();
+      return;
+    }
+
     // Notepad shortcuts
     if (this.matchShortcut(event, 'notepad.save')) {
       event.preventDefault();
-      if (this.activeTabId) {
+      if (this.showConfigEditor) {
+        this.saveConfigFromEditor();
+      } else if (this.activeTabId) {
         this.downloadPadToLocal(this.activeTabId, false);
       }
       return;
@@ -867,15 +2118,46 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
       return;
     }
 
+    if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && event.code === 'Space') {
+      event.preventDefault();
+      this.cycleTab(true);
+      return;
+    }
+
     if (this.matchShortcut(event, 'notepad.cycle_tabs')) {
       event.preventDefault();
-      this.cycleTab();
+      this.cycleTab(false);
       return;
+    }
+
+    // Quick jump to open tabs 1-9 (Ctrl + 1..9) when not typing in a modal input
+    const activeTag = document.activeElement?.tagName.toLowerCase();
+    const isTypingInModalInput = activeTag === 'input' || activeTag === 'textarea';
+    if (
+      !isTypingInModalInput &&
+      !this.showDrawer &&
+      !this.showBin &&
+      !this.showHelp &&
+      !this.showVimConfig &&
+      event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && /^[1-9]$/.test(event.key)
+    ) {
+      const idx = Number(event.key) - 1;
+      if (idx < this.openOrderedTabs.length) {
+        event.preventDefault();
+        this.switchTab(this.openOrderedTabs[idx].id);
+        return;
+      }
     }
 
     if (this.matchShortcut(event, 'notepad.new_tab')) {
       event.preventDefault();
       this.createPad();
+      return;
+    }
+
+    if (this.matchShortcut(event, 'notepad.open_file')) {
+      event.preventDefault();
+      this.openLocalFile();
       return;
     }
 
@@ -888,20 +2170,22 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     }
 
     if (this.activeTabId && this.cmEditorView) {
-      if (this.matchShortcut(event, 'notepad.bold')) {
-        event.preventDefault();
-        this.toggleMarkdownWrap('**');
-        return;
-      }
-      if (this.matchShortcut(event, 'notepad.italic')) {
-        event.preventDefault();
-        this.toggleMarkdownWrap('*');
-        return;
-      }
-      if (this.matchShortcut(event, 'notepad.underline')) {
-        event.preventDefault();
-        this.toggleMarkdownWrap('<u>', '</u>');
-        return;
+      if (!this.isVimNormalMode()) {
+        if (this.matchShortcut(event, 'notepad.bold')) {
+          event.preventDefault();
+          this.toggleMarkdownWrap('**');
+          return;
+        }
+        if (this.matchShortcut(event, 'notepad.italic')) {
+          event.preventDefault();
+          this.toggleMarkdownWrap('*');
+          return;
+        }
+        if (this.matchShortcut(event, 'notepad.underline')) {
+          event.preventDefault();
+          this.toggleMarkdownWrap('<u>', '</u>');
+          return;
+        }
       }
       if (this.matchShortcut(event, 'notepad.dup_line')) {
         event.preventDefault();
@@ -912,6 +2196,183 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
         event.preventDefault();
         moveLineDown(this.cmEditorView);
         return;
+      }
+    }
+
+    if (this.matchShortcut(event, 'app.toggle_vim')) {
+      event.preventDefault();
+      this.toggleVimMode();
+      return;
+    }
+
+    if (this.matchShortcut(event, 'app.command_palette')) {
+      event.preventDefault();
+      if (this.showCommandPalette) this.closeCommandPalette();
+      else this.openCommandPalette();
+      return;
+    }
+
+    if (this.matchShortcut(event, 'editor.expand_snippet')) {
+      if (this.expandSnippetAtCursor()) {
+        event.preventDefault();
+        return;
+      }
+    }
+
+    // Custom user shell command shortcuts from config.json
+    for (const cmd of this.appConfig.commands) {
+      if (cmd.shortcut && this.isKeyMatch(event, cmd.shortcut)) {
+        event.preventDefault();
+        this.executeUserShellCommand(cmd);
+        return;
+      }
+    }
+
+    // Command Palette keyboard navigation
+    if (this.showCommandPalette) {
+      const items = this.filteredPaletteCommands;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        this.closeCommandPalette();
+        return;
+      }
+      if (items.length > 0) {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          this.focusedPaletteIndex = (this.focusedPaletteIndex + 1) % items.length;
+          return;
+        }
+        if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          this.focusedPaletteIndex = (this.focusedPaletteIndex - 1 + items.length) % items.length;
+          return;
+        }
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          const chosen = items[this.focusedPaletteIndex];
+          if (chosen) this.runPaletteCommand(chosen);
+          return;
+        }
+      }
+    }
+
+    if (this.matchShortcut(event, 'app.settings')) {
+      event.preventDefault();
+      this.toggleSettings();
+      return;
+    }
+
+    if (this.matchShortcut(event, 'app.open_config')) {
+      event.preventDefault();
+      if (this.showConfigEditor) this.closeConfigEditor();
+      else this.openConfigEditor();
+      return;
+    }
+
+    if (this.matchShortcut(event, 'app.toggle_theme')) {
+      event.preventDefault();
+      this.toggleDarkMode();
+      return;
+    }
+
+    if (this.matchShortcut(event, 'app.font_picker')) {
+      event.preventDefault();
+      this.toggleFontSettings();
+      return;
+    }
+
+    if (this.matchShortcut(event, 'app.vim_config')) {
+      event.preventDefault();
+      if (this.showVimConfig) this.closeVimConfig();
+      else this.openVimConfig();
+      return;
+    }
+
+    if (this.matchShortcut(event, 'app.maximize')) {
+      event.preventDefault();
+      this.maximize();
+      return;
+    }
+
+    if (this.matchShortcut(event, 'editor.word_wrap')) {
+      event.preventDefault();
+      this.toggleWordWrap();
+      return;
+    }
+
+    if (this.matchShortcut(event, 'editor.status_bar')) {
+      event.preventDefault();
+      this.toggleStatusBar();
+      return;
+    }
+
+    if (this.matchShortcut(event, 'editor.relative_lines')) {
+      event.preventDefault();
+      this.toggleRelativeLineNumbers();
+      return;
+    }
+
+    if (this.matchShortcut(event, 'editor.zoom_in')) {
+      event.preventDefault();
+      this.updateFontSize(Math.min(22, this.fontSize + 1));
+      return;
+    }
+
+    if (this.matchShortcut(event, 'editor.zoom_out')) {
+      event.preventDefault();
+      this.updateFontSize(Math.max(11, this.fontSize - 1));
+      return;
+    }
+
+    if (this.matchShortcut(event, 'editor.zoom_reset')) {
+      event.preventDefault();
+      this.updateFontSize(13);
+      return;
+    }
+
+    // Find & Replace contextual toggles (Alt+C Match Case, Alt+W Whole Word)
+    if (this.showFindReplace && event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (event.key.toLowerCase() === 'c') {
+        event.preventDefault();
+        this.toggleMatchCase();
+        return;
+      }
+      if (event.key.toLowerCase() === 'w') {
+        event.preventDefault();
+        this.toggleWholeWord();
+        return;
+      }
+    }
+
+    // All Workspace Notes Drawer keyboard navigation
+    if (this.showDrawer) {
+      const items = this.filteredDrawerPads;
+      const inSearchInput = document.activeElement === this.drawerSearchInput?.nativeElement;
+      if (items.length > 0) {
+        if (event.key === "ArrowDown" || (!inSearchInput && event.key === "j")) {
+          event.preventDefault();
+          this.focusedDrawerIndex = (this.focusedDrawerIndex + 1) % items.length;
+          this.scrollSelectedDrawerIntoView();
+          return;
+        } else if (event.key === "ArrowUp" || (!inSearchInput && event.key === "k")) {
+          event.preventDefault();
+          this.focusedDrawerIndex = (this.focusedDrawerIndex - 1 + items.length) % items.length;
+          this.scrollSelectedDrawerIntoView();
+          return;
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          const target = items[this.focusedDrawerIndex];
+          if (target) this.reopenPadFromDrawer(target.id);
+          return;
+        } else if (
+          (event.ctrlKey && event.key.toLowerCase() === "d") ||
+          (!inSearchInput && (event.key === "Delete" || event.key === "Backspace"))
+        ) {
+          event.preventDefault();
+          const target = items[this.focusedDrawerIndex];
+          if (target) this.deletePad(target.id);
+          return;
+        }
       }
     }
 
@@ -954,39 +2415,54 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
       const activeTagName = document.activeElement?.tagName.toLowerCase();
       const isInputOrEditor = activeTagName === 'input' || activeTagName === 'textarea' || document.activeElement?.classList.contains('cm-content') || !!document.activeElement?.closest('.cm-editor');
 
-      if (!isInputOrEditor && this.padVersions.length > 0) {
-        if (event.key === "ArrowDown") {
+      if (!isInputOrEditor) {
+        if (event.key.toLowerCase() === "c") {
           event.preventDefault();
-          const currentIndex = this.padVersions.findIndex(v => v.id === this.selectedVersionId);
-          const nextIndex = currentIndex < this.padVersions.length - 1 ? currentIndex + 1 : this.padVersions.length - 1;
-          this.selectVersion(this.padVersions[nextIndex]);
-          setTimeout(() => {
-            document.querySelector('.version-item.selected')?.scrollIntoView({ block: 'nearest' });
-          }, 0);
+          this.createCheckpoint();
           return;
-        } else if (event.key === "ArrowUp") {
-          event.preventDefault();
-          const currentIndex = this.padVersions.findIndex(v => v.id === this.selectedVersionId);
-          const prevIndex = currentIndex > 0 ? currentIndex - 1 : 0;
-          this.selectVersion(this.padVersions[prevIndex]);
-          setTimeout(() => {
-            document.querySelector('.version-item.selected')?.scrollIntoView({ block: 'nearest' });
-          }, 0);
-          return;
-        } else if (event.key.toLowerCase() === "d" && this.selectedVersionId) {
-          event.preventDefault();
-          if (this.previewingVersion && !this.showVersionDiff) {
-            this.showDiff(this.previewingVersion);
-          } else if (this.showVersionDiff) {
-            this.closeDiff();
+        }
+        if (this.padVersions.length > 0) {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            const currentIndex = this.padVersions.findIndex(v => v.id === this.selectedVersionId);
+            const nextIndex = currentIndex < this.padVersions.length - 1 ? currentIndex + 1 : this.padVersions.length - 1;
+            this.selectVersion(this.padVersions[nextIndex]);
+            setTimeout(() => {
+              document.querySelector('.version-item.selected')?.scrollIntoView({ block: 'nearest' });
+            }, 0);
+            return;
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            const currentIndex = this.padVersions.findIndex(v => v.id === this.selectedVersionId);
+            const prevIndex = currentIndex > 0 ? currentIndex - 1 : 0;
+            this.selectVersion(this.padVersions[prevIndex]);
+            setTimeout(() => {
+              document.querySelector('.version-item.selected')?.scrollIntoView({ block: 'nearest' });
+            }, 0);
+            return;
+          } else if (event.key.toLowerCase() === "d" && this.selectedVersionId) {
+            event.preventDefault();
+            if (this.previewingVersion && !this.showVersionDiff) {
+              this.showDiff(this.previewingVersion);
+            } else if (this.showVersionDiff) {
+              this.closeDiff();
+            }
+            return;
+          } else if (event.key.toLowerCase() === "r" && this.selectedVersionId) {
+            event.preventDefault();
+            if (this.previewingVersion) {
+              this.restoreVersion(this.previewingVersion);
+            }
+            return;
+          } else if (event.key.toLowerCase() === "e" && this.previewingVersion) {
+            event.preventDefault();
+            this.startEditLabel(this.previewingVersion);
+            return;
+          } else if ((event.key === "Delete" || event.key === "Backspace") && this.previewingVersion) {
+            event.preventDefault();
+            this.deleteVersion(this.previewingVersion);
+            return;
           }
-          return;
-        } else if (event.key.toLowerCase() === "r" && this.selectedVersionId) {
-          event.preventDefault();
-          if (this.previewingVersion) {
-            this.restoreVersion(this.previewingVersion);
-          }
-          return;
         }
       }
     }
@@ -1044,6 +2520,15 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
           }
           return;
         }
+      }
+    }
+
+    // Vim Config modal Tab key switching
+    if (this.showVimConfig) {
+      if (event.key === "Tab") {
+        event.preventDefault();
+        this.activeVimConfigTab = this.activeVimConfigTab === 'settings' ? 'reference' : 'settings';
+        return;
       }
     }
 
@@ -1141,8 +2626,35 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
         event.preventDefault();
         return;
       }
+      if (this.showVersionDiff) {
+        this.closeDiff();
+        event.preventDefault();
+        return;
+      }
       if (this.showVersionHistory) {
         this.closeVersionHistory();
+        event.preventDefault();
+        return;
+      }
+      if (this.showFindReplace) {
+        this.closeFindReplace();
+        event.preventDefault();
+        return;
+      }
+      if (this.showConfigEditor) {
+        const cm = this.configEditorView ? getCM(this.configEditorView) : null;
+        const inVimInsertOrVisual =
+          this.vimConfig.enabled &&
+          cm?.state?.vim &&
+          (cm.state.vim.insertMode || cm.state.vim.visualMode);
+        if (!inVimInsertOrVisual) {
+          this.closeConfigEditor();
+          event.preventDefault();
+        }
+        return;
+      }
+      if (this.showVimConfig) {
+        this.closeVimConfig();
         event.preventDefault();
         return;
       }
@@ -1182,21 +2694,15 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
 
 
   private scrollSelectedBinIntoView() {
-    setTimeout(() => {
-      const element = document.querySelector(".bin-item.selected");
-      if (element) {
-        element.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
-    }, 10);
+    scrollElementIntoView('.bin-item.selected');
   }
 
   private scrollSelectedFontIntoView() {
-    setTimeout(() => {
-      const element = document.querySelector(".font-item.focused");
-      if (element) {
-        element.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
-    }, 10);
+    scrollElementIntoView('.font-item.focused');
+  }
+
+  private scrollSelectedDrawerIntoView() {
+    scrollElementIntoView('.doc-item.focused');
   }
 
   @HostListener("window:click")
@@ -1212,44 +2718,19 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
       });
       if (dest) {
         await this.tauri.backupVault(dest);
+        this.showToast('Database backup saved', 'success');
       }
     } catch (err) {
       console.error("Backup failed:", err);
+      this.showToast('Database backup failed', 'error');
     }
   }
 
   formatDate(dateStr: string): string {
-    if (!dateStr) return "";
-    try {
-      // SQLite format is usually YYYY-MM-DD HH:MM:SS (UTC)
-      // Append 'Z' to treat as UTC then convert to local
-      const date = new Date(dateStr.replace(" ", "T") + "Z");
-      return date.toLocaleString("en-GB", {
-        day: "2-digit",
-        month: "short",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      });
-    } catch {
-      return dateStr;
-    }
+    return formatSqliteDate(dateStr);
   }
 
 
-
-  handleEditKeyDown(event: KeyboardEvent) {
-    if (event.ctrlKey) {
-      const key = event.key.toLowerCase();
-      if (key === 'b' || key === 'i' || key === 'u') {
-        event.preventDefault();
-        const command = key === 'b' ? 'bold' : key === 'i' ? 'italic' : 'underline';
-        document.execCommand(command, false);
-        return;
-      }
-    }
-
-  }
 
   async toggleAutoStart() {
     try {
@@ -1286,6 +2767,9 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
       const id = await this.tauri.addPad("Untitled", "");
       await this.loadPads();
       this.openTab(id);
+      const created = this.pads.find(p => p.id === id);
+      this.triggerLifecycleHook('onCreate', created);
+      this.integrations.emit('create', created);
     } catch (err) {
       console.error(err);
     }
@@ -1293,11 +2777,7 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
 
   getPadTabTitle(pad: Pad): string {
     const raw = (pad.title && !pad.title.includes('<')) ? pad.title : pad.content;
-    const tempDiv = document.createElement('div');
-    tempDiv.innerHTML = raw;
-    const text = (tempDiv.innerText || tempDiv.textContent || '').replace(/\r\n/g, '\n').trim();
-    const firstLine = text.split("\n")[0]?.replace(/<[^>]*>/g, '').trim();
-    return firstLine || "Untitled";
+    return extractFirstLineTitle(raw);
   }
 
   async deletePad(padId: number, event?: MouseEvent) {
@@ -1316,8 +2796,16 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
       if (this.showBin) {
         await this.loadBinItems();
       }
+
+      const remaining = this.filteredDrawerPads.length;
+      if (this.focusedDrawerIndex >= remaining) {
+        this.focusedDrawerIndex = Math.max(0, remaining - 1);
+      }
+      this.triggerLifecycleHook('onArchive', padToDelete);
+      this.showToast('Note moved to History', 'info');
     } catch (err) {
       console.error(err);
+      this.showToast('Failed to archive note', 'error');
     }
   }
 
@@ -1334,6 +2822,7 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     this.activePad = { ...pad };
     this.padContent = pad.content;
     this.activePad.isDirty = pad.isDirty || false;
+    this.integrations.emit('tab-change', this.activePad);
 
     setTimeout(() => {
       this.initCodeMirrorEditor();
@@ -1350,13 +2839,40 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
   }
 
   showDrawer = false;
+  focusedDrawerIndex = 0;
 
   toggleDocumentDrawer() {
     this.showDrawer = !this.showDrawer;
+    if (this.showDrawer) {
+      this.drawerSearchTerm = '';
+      const idx = this.allNonDeletedPads.findIndex(p => p.id === this.activeTabId);
+      this.focusedDrawerIndex = idx >= 0 ? idx : 0;
+      setTimeout(() => this.drawerSearchInput?.focus(), 20);
+    } else {
+      this.triggerPadEditorFocus();
+    }
   }
 
   get allNonDeletedPads(): Pad[] {
     return this.pads.filter(p => !p.is_deleted);
+  }
+
+  get filteredDrawerPads(): Pad[] {
+    const q = this.drawerSearchTerm.trim().toLowerCase();
+    const all = this.allNonDeletedPads;
+    if (!q) return all;
+    return all.filter(p =>
+      this.getPadTabTitle(p).toLowerCase().includes(q) ||
+      (p.content || '').toLowerCase().includes(q)
+    );
+  }
+
+  get filteredBinItems(): BinItem[] {
+    const q = this.binSearchTerm.trim().toLowerCase();
+    if (!q) return this.binItems;
+    return this.binItems.filter(item =>
+      (item.content || '').toLowerCase().includes(q)
+    );
   }
 
   async reopenPadFromDrawer(padId: number) {
@@ -1401,6 +2917,17 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
   }
 
   private async _closeTabInternal(padId: number) {
+    if (this.activeTabId === padId) {
+      if (this.autoSaveTimer) {
+        clearTimeout(this.autoSaveTimer);
+        this.autoSaveTimer = null;
+      }
+      if (this.versionSaveTimer) {
+        clearTimeout(this.versionSaveTimer);
+        this.versionSaveTimer = null;
+      }
+    }
+
     // 1. Snapshot current open tabs for next-tab calculation
     const tabs = this.openOrderedTabs;
     const closedTabIdx = tabs.findIndex(t => t.id === padId);
@@ -1469,11 +2996,15 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
 
         // Persist filePath to database with dedicated command
         await this.tauri.updatePadFilePath(padId, filePath);
+        this.triggerLifecycleHook('onSave', pad);
+        this.integrations.emit('save', pad);
+        this.showToast('Saved to disk', 'success');
 
         return true;
       }
     } catch (err) {
       console.error(err);
+      this.showToast('Failed to save file', 'error');
     }
     return false;
   }
@@ -1491,22 +3022,32 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     await this._closeTabInternal(padId);
   }
 
-  async cycleTab() {
+  async cycleTab(reverse = false) {
     const tabs = this.openOrderedTabs;
     if (tabs.length <= 1) return;
     const currentIdx = tabs.findIndex((t) => t.id === this.activeTabId);
-    const nextIdx = (currentIdx + 1) % tabs.length;
+    const nextIdx = reverse
+      ? (currentIdx - 1 + tabs.length) % tabs.length
+      : (currentIdx + 1) % tabs.length;
     await this.openTab(tabs[nextIdx].id);
   }
 
   async switchTab(padId: number) {
     if (this.activeTabId === padId) return;
+    if (this.autoSaveTimer) {
+      clearTimeout(this.autoSaveTimer);
+      this.autoSaveTimer = null;
+    }
+    if (this.versionSaveTimer) {
+      clearTimeout(this.versionSaveTimer);
+      this.versionSaveTimer = null;
+    }
     this.selectedPadText = "";
     this.showVersionHistory = false;
     this.previewingVersion = null;
     this.selectedVersionId = null;
     if (this.activePad) {
-      this.savePadNow();
+      await this.savePadNow();
     }
     await this.openTab(padId);
   }
@@ -1591,23 +3132,44 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
 
   private async savePadNow() {
     if (!this.activePad) return;
+    if (this.autoSaveTimer) {
+      clearTimeout(this.autoSaveTimer);
+      this.autoSaveTimer = null;
+    }
+    // Snapshot state synchronously before async IPC so fast tab switches never cross-contaminate pads
+    const targetId = this.activePad.id;
     const text = this.padText || '';
-    const firstLine = text.split("\n")[0]?.replace(/<[^>]*>/g, '').trim();
+    const contentSnapshot = this.padContent;
+    const firstLine = text.split("\n")[0]?.trim();
     const title = firstLine || "Untitled";
     try {
-      await this.tauri.updatePad(this.activePad.id, title, this.padContent);
+      await this.tauri.updatePad(targetId, title, contentSnapshot);
 
-      const pad = this.pads.find((p) => p.id === this.activePad!.id);
+      const pad = this.pads.find((p) => p.id === targetId);
       if (pad) {
         pad.title = title;
-        pad.content = this.padContent;
+        pad.content = contentSnapshot;
         pad.updated_at = new Date()
           .toISOString()
           .replace("T", " ")
           .substring(0, 19);
       }
-      this.activePad.title = title;
-      this.activePad.content = this.padContent;
+      if (this.activePad && this.activePad.id === targetId) {
+        this.activePad.title = title;
+        this.activePad.content = contentSnapshot;
+      }
+
+      if (this.appConfig.sync.folderPath) {
+        this.tauri
+          .mirrorPadToFolder(
+            this.appConfig.sync.folderPath,
+            targetId,
+            title,
+            contentSnapshot,
+            this.appConfig.sync.extension
+          )
+          .catch(() => {});
+      }
     } catch (err) {
       console.error(err);
     }
@@ -1705,35 +3267,13 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     await this.tauri.closeWindow();
   }
 
-  formatContent(content: string): string {
-    if (!content) return '';
-
-    // If it already contains HTML tags (from contenteditable), we want to preserve them.
-
-    let result = content;
-
-    // 1. Handle Markdown markers (for plain text areas)
-    // Bold **text** -> <b>text</b>
-    result = result.replace(/\*\*(.*?)\*\*/g, '<b>$1</b>');
-    // Italic *text* -> <i>text</i>
-    result = result.replace(/\*(.*?)\*/g, '<i>$1</i>');
-
-    // 2. We don't escape everything because contenteditable uses tags like <b>, <i>, <u> directly.
-    // However, we should still handle newlines for plain text.
-    if (!result.includes('<br>') && !result.includes('<div>')) {
-      result = result.replace(/\n/g, '<br>');
-    }
-
-    return result;
-  }
-
   async uploadFont() {
     try {
       const selected = await this.tauri.openDialog({
         multiple: false,
         filters: [{
           name: 'Font',
-          extensions: ['ttf', 'otf']
+          extensions: ['ttf', 'otf', 'woff2']
         }]
       });
 
@@ -1744,8 +3284,8 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
       const filePath = typeof selected === 'string' ? selected : String(selected);
       console.log('Selected file path:', filePath);
 
-      const fileName = filePath.split('\\').pop()?.split('/').pop() || '';
-      const name = fileName.replace(/\.(ttf|otf)$/i, '') || 'CustomFont';
+      const fileName = getFileBasename(filePath, '');
+      const name = fileName.replace(/\.(ttf|otf|woff2)$/i, '') || 'CustomFont';
       console.log('Font name:', name);
 
       const result = await this.tauri.uploadCustomFont(name, filePath);
@@ -1756,6 +3296,7 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
       // Auto-select the newly added font
       this.setFont(name);
       this.showFontSettings = false;
+      this.showToast(`Font "${name}" added`, 'success');
       document.fonts.ready.then(() => {
         if (this.cmEditorView) {
           this.cmEditorView.requestMeasure();
@@ -1763,6 +3304,7 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
       });
     } catch (err) {
       console.error('Failed to upload font:', err);
+      this.showToast('Failed to upload custom font', 'error');
     }
   }
 
@@ -2039,7 +3581,7 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
   }
 
   private async autoSaveVersion() {
-    if (!this.activePad) return;
+    if (!this.activePad || !this.appConfig.history.enabled) return;
     const plainText = this.padText || '';
     if (!plainText.trim()) return;
     // Skip if content hasn't changed from last version save
@@ -2080,8 +3622,10 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
           this.selectVersion(this.padVersions[0]);
         }
       }
+      this.showToast('Checkpoint saved', 'success');
     } catch (err) {
       console.error('Failed to create checkpoint:', err);
+      this.showToast('Failed to create checkpoint', 'error');
     }
   }
 
@@ -2127,102 +3671,11 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     oldText: string,
     newText: string
   ): { type: 'same' | 'added' | 'removed'; text: string }[] {
-    const oldLines = oldText.split('\n');
-    const newLines = newText.replace(/\n$/, '').split('\n');
-
-    let start = 0;
-    while (
-      start < oldLines.length &&
-      start < newLines.length &&
-      oldLines[start] === newLines[start]
-    ) {
-      start++;
-    }
-
-    let oldEnd = oldLines.length - 1;
-    let newEnd = newLines.length - 1;
-    while (
-      oldEnd >= start &&
-      newEnd >= start &&
-      oldLines[oldEnd] === newLines[newEnd]
-    ) {
-      oldEnd--;
-      newEnd--;
-    }
-
-    const prefix: { type: 'same'; text: string }[] = [];
-    for (let k = 0; k < start; k++) {
-      prefix.push({ type: 'same', text: oldLines[k] });
-    }
-
-    const suffix: { type: 'same'; text: string }[] = [];
-    for (let k = oldEnd + 1; k < oldLines.length; k++) {
-      suffix.push({ type: 'same', text: oldLines[k] });
-    }
-
-    const midOld = oldLines.slice(start, oldEnd + 1);
-    const midNew = newLines.slice(start, newEnd + 1);
-
-    const m = midOld.length;
-    const n = midNew.length;
-
-    let midResult: { type: 'same' | 'added' | 'removed'; text: string }[] = [];
-
-    if (m * n > 250000 || m > 1000 || n > 1000) {
-      for (const line of midOld) {
-        midResult.push({ type: 'removed', text: line });
-      }
-      for (const line of midNew) {
-        midResult.push({ type: 'added', text: line });
-      }
-    } else if (m === 0) {
-      for (const line of midNew) {
-        midResult.push({ type: 'added', text: line });
-      }
-    } else if (n === 0) {
-      for (const line of midOld) {
-        midResult.push({ type: 'removed', text: line });
-      }
-    } else {
-      const dp = new Int32Array((m + 1) * (n + 1));
-      const getDp = (r: number, c: number) => dp[r * (n + 1) + c];
-      const setDp = (r: number, c: number, v: number) => { dp[r * (n + 1) + c] = v; };
-
-      for (let i = 1; i <= m; i++) {
-        for (let j = 1; j <= n; j++) {
-          if (midOld[i - 1] === midNew[j - 1]) {
-            setDp(i, j, getDp(i - 1, j - 1) + 1);
-          } else {
-            const top = getDp(i - 1, j);
-            const left = getDp(i, j - 1);
-            setDp(i, j, top > left ? top : left);
-          }
-        }
-      }
-
-      let i = m, j = n;
-      const stack: { type: 'same' | 'added' | 'removed'; text: string }[] = [];
-      while (i > 0 || j > 0) {
-        if (i > 0 && j > 0 && midOld[i - 1] === midNew[j - 1]) {
-          stack.push({ type: 'same', text: midOld[i - 1] });
-          i--; j--;
-        } else if (j > 0 && (i === 0 || getDp(i, j - 1) >= getDp(i - 1, j))) {
-          stack.push({ type: 'added', text: midNew[j - 1] });
-          j--;
-        } else {
-          stack.push({ type: 'removed', text: midOld[i - 1] });
-          i--;
-        }
-      }
-      stack.reverse();
-      midResult = stack;
-    }
-
-    return [...prefix, ...midResult, ...suffix];
+    return computeLineDiff(oldText, newText);
   }
 
-  async deleteVersion(version: PadVersion, event: MouseEvent) {
-    event.stopPropagation();
+  async deleteVersion(version: PadVersion, event?: MouseEvent) {
+    event?.stopPropagation();
     try {
       await this.tauri.deletePadVersion(version.id);
       if (this.selectedVersionId === version.id) {
@@ -2237,8 +3690,8 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     }
   }
 
-  startEditLabel(version: PadVersion, event: MouseEvent) {
-    event.stopPropagation();
+  startEditLabel(version: PadVersion, event?: MouseEvent) {
+    event?.stopPropagation();
     this.editingLabelId = version.id;
     this.editingLabelText = version.label || 'Checkpoint';
     setTimeout(() => {
@@ -2282,25 +3735,7 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
   }
 
   timeAgo(dateStr: string): string {
-    if (!dateStr) return '';
-    try {
-      const date = new Date(dateStr.replace(' ', 'T') + 'Z');
-      const now = new Date();
-      const diffMs = now.getTime() - date.getTime();
-      const diffSec = Math.floor(diffMs / 1000);
-      const diffMin = Math.floor(diffSec / 60);
-      const diffHr = Math.floor(diffMin / 60);
-      const diffDay = Math.floor(diffHr / 24);
-
-      if (diffSec < 10) return 'just now';
-      if (diffSec < 60) return `${diffSec}s ago`;
-      if (diffMin < 60) return `${diffMin}m ago`;
-      if (diffHr < 24) return `${diffHr}h ago`;
-      if (diffDay < 7) return `${diffDay}d ago`;
-      return date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
-    } catch {
-      return dateStr;
-    }
+    return formatTimeAgo(dateStr);
   }
 
   getVersionPreviewLines(content: string): string {
@@ -2333,7 +3768,7 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
 
   matchShortcut(event: KeyboardEvent, shortcutId: string): boolean {
     const shortcut = this.shortcuts.find(s => s.id === shortcutId);
-    if (!shortcut) return false;
+    if (!shortcut || !shortcut.currentKeyStr || !shortcut.currentKeyStr.trim()) return false;
     return this.isKeyMatch(event, shortcut.currentKeyStr);
   }
 
@@ -2360,6 +3795,7 @@ export class AppComponent implements AfterViewChecked, OnInit, OnDestroy {
     if (keyPart === 'esc' && eventKey === 'escape') return true;
     if (keyPart === 'up' && eventKey === 'arrowup') return true;
     if (keyPart === 'down' && eventKey === 'arrowdown') return true;
+    if (keyPart === 'plus' && (eventKey === '+' || eventKey === '=')) return true;
 
     return eventKey === keyPart;
   }

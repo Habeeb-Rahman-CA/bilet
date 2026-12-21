@@ -18,8 +18,8 @@ jobs:
             args: '--target aarch64-apple-darwin'
           - platform: 'macos-latest' # for Intel based macs.
             args: '--target x86_64-apple-darwin'
-          - platform: 'ubuntu-22.04' # for Tauri v2 you could replace this with ubuntu-22.04.
-            args: ''
+          - platform: 'ubuntu-22.04' # Builds .deb and .AppImage
+            args: '--bundles deb,appimage'
           - platform: 'windows-latest'
             args: ''
 
@@ -52,6 +52,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
+          NO_STRIP: true
         with:
           tagName: bilet-v__VERSION__ # the action automatically replaces \_\_VERSION\_\_ with the app version.
           releaseName: 'bilet v__VERSION__'
@@ -59,3 +60,40 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+  publish-fedora-rpm:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - name: install Fedora build dependencies
+        run: |
+          dnf install -y \
+            git nodejs npm curl wget file gcc gcc-c++ make pkg-config \
+            openssl-devel gtk3-devel webkit2gtk4.1-devel \
+            libappindicator-gtk3-devel librsvg2-devel rpm-build patchelf
+
+      - uses: actions/checkout@v4
+
+      - name: install Rust stable
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+      - name: install frontend dependencies
+        run: npm install
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
+        with:
+          tagName: bilet-v__VERSION__
+          releaseName: 'bilet v__VERSION__'
+          releaseBody: 'See the assets to download this version and install.'
+          releaseDraft: true
+          prerelease: false
+          args: '--bundles rpm'

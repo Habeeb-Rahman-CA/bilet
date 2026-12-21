@@ -1,8 +1,10 @@
 import { Injectable } from '@angular/core';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
+import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { enable, disable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { save, open } from '@tauri-apps/plugin-dialog';
+import { openPath as openerOpenPath } from '@tauri-apps/plugin-opener';
 import { check } from '@tauri-apps/plugin-updater';
 import { AuthStatus, Pad, PadVersion, BinItem } from '../models/app.models';
 
@@ -125,12 +127,129 @@ export class TauriService {
     return await invoke<string>("get_app_data_dir");
   }
 
+  // --- JSON Config Commands ---
+  async readConfig(): Promise<string | null> {
+    return await invoke<string | null>("read_config");
+  }
+
+  async writeConfig(content: string): Promise<string> {
+    return await invoke<string>("write_config", { content });
+  }
+
+  async getConfigPath(): Promise<string> {
+    return await invoke<string>("get_config_path");
+  }
+
+  async onConfigChanged(callback: (content: string) => void): Promise<UnlistenFn> {
+    return await listen<string>("config-changed", (event) => {
+      callback(event.payload);
+    });
+  }
+
+  // --- External Theme, CSS, Font, CLI & Local File Integrations ---
+  async listExternalThemes(): Promise<string[]> {
+    return await invoke<string[]>("list_external_themes");
+  }
+
+  async readExternalTheme(name: string): Promise<string> {
+    return await invoke<string>("read_external_theme", { name });
+  }
+
+  async readExternalFile(path: string): Promise<string> {
+    return await invoke<string>("read_external_file", { path });
+  }
+
+  async readUserCss(): Promise<string | null> {
+    return await invoke<string | null>("read_user_css");
+  }
+
+  async listSystemFonts(): Promise<string[]> {
+    return await invoke<string[]>("list_system_fonts");
+  }
+
+  async takeStartupPayload(): Promise<{ title: string; content: string; file_path: string | null } | null> {
+    return await invoke("take_startup_payload");
+  }
+
+  async mirrorPadToFolder(
+    folderPath: string,
+    id: number,
+    title: string,
+    content: string,
+    extension: 'md' | 'txt' = 'md'
+  ): Promise<void> {
+    await invoke("mirror_pad_to_folder", {
+      folder_path: folderPath,
+      id,
+      title,
+      content,
+      extension,
+    });
+  }
+
+  // --- Shell Commands, Hooks, Templates, Snippets, Plugins, Local API & Import/Export ---
+  async runUserCommand(
+    cmd: string,
+    stdinText?: string | null,
+    envVars?: [string, string][]
+  ): Promise<string> {
+    return await invoke<string>("run_user_command", {
+      cmd,
+      stdin_text: stdinText ?? null,
+      env_vars: envVars ?? null,
+    });
+  }
+
+  async runLifecycleHook(cmd: string, envVars?: [string, string][]): Promise<void> {
+    await invoke("run_lifecycle_hook", { cmd, env_vars: envVars ?? null });
+  }
+
+  async listTemplates(): Promise<string[]> {
+    return await invoke<string[]>("list_templates");
+  }
+
+  async readTemplate(name: string): Promise<string> {
+    return await invoke<string>("read_template", { name });
+  }
+
+  async loadSnippets(): Promise<{ name: string; content: string }[]> {
+    return await invoke<{ name: string; content: string }[]>("load_snippets");
+  }
+
+  async loadPlugins(): Promise<{ id: string; name: string; version: string; description: string; code: string }[]> {
+    return await invoke("load_plugins");
+  }
+
+  async configureLocalApi(enabled: boolean, port: number, token: string | null): Promise<string> {
+    return await invoke<string>("configure_local_api", { enabled, port, token });
+  }
+
+  async onBiletUri(
+    callback: (payload: { action: string; title?: string | null; content?: string | null; file?: string | null }) => void
+  ): Promise<UnlistenFn> {
+    return await listen("bilet-uri", (event: any) => {
+      callback(event.payload);
+    });
+  }
+
+  async importMarkdownFolder(srcDir: string): Promise<number> {
+    return await invoke<number>("import_markdown_folder", { src_dir: srcDir });
+  }
+
+  async exportJsonBundle(destPath: string): Promise<number> {
+    return await invoke<number>("export_json_bundle", { dest_path: destPath });
+  }
+
+  async importJsonBundle(srcPath: string): Promise<number> {
+    return await invoke<number>("import_json_bundle", { src_path: srcPath });
+  }
+
   async exportAllPads(destDir: string): Promise<string> {
     return await invoke<string>("export_all_pads", { dest_dir: destDir });
   }
 
   async openPath(path: string): Promise<void> {
-    await invoke("plugin:opener|open", { path });
+    await openerOpenPath(path);
   }
 
   // --- Window Operations ---
